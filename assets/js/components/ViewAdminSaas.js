@@ -10,7 +10,10 @@ import { confirmDialog } from './ModalConfirm.js';
 export default {
   name: 'ViewAdminSaas',
   components: { ModalBase, HeaderSelect },
-  emits: ['toast'],
+  props: {
+    user: { type: Object, default: () => ({}) }
+  },
+  emits: ['toast', 'update-user'],
   setup(props, { emit }) {
     const users = ref([]);
     const kpis = ref({
@@ -67,6 +70,21 @@ export default {
 
     // Modal Pruebas de Plantillas de Correo (desde menú Acciones)
     const isEmailTemplatesTestModalOpen = ref(false);
+
+    // Modal Mi Cuenta de Administrador (editar correo, usuario, nombre y contraseña)
+    const isAccountModalOpen = ref(false);
+    const isSavingAccount = ref(false);
+    const showAccountPasswords = ref(false);
+    const accountFeedback = ref({ type: '', message: '' });
+    const accountForm = ref({
+      nombre: '',
+      email: '',
+      username: '',
+      rol: '',
+      current_password: '',
+      new_password: '',
+      confirm_password: ''
+    });
     const selectedTemplateType = ref('test');
     const templateTestRecipient = ref('');
     const templateTestSending = ref(false);
@@ -529,6 +547,81 @@ export default {
       }
     }
 
+    function openAccountModal() {
+      accountFeedback.value = { type: '', message: '' };
+      showAccountPasswords.value = false;
+      accountForm.value = {
+        nombre: props.user?.name || 'Administrador General SaaS',
+        email: props.user?.email || '',
+        username: props.user?.username || '',
+        rol: props.user?.role || 'Gestor de Cuentas y Suscripciones',
+        current_password: '',
+        new_password: '',
+        confirm_password: ''
+      };
+      isAccountModalOpen.value = true;
+    }
+
+    async function saveAccountChanges() {
+      if (isSavingAccount.value) return;
+      accountFeedback.value = { type: '', message: '' };
+
+      const nombre = (accountForm.value.nombre || '').trim();
+      const email = (accountForm.value.email || '').trim();
+      const username = (accountForm.value.username || '').trim();
+      const newPassword = (accountForm.value.new_password || '').trim();
+      const currentPassword = accountForm.value.current_password || '';
+      const confirmPassword = (accountForm.value.confirm_password || '').trim();
+
+      if (!nombre || !email || !username) {
+        accountFeedback.value = { type: 'error', message: 'Nombre, correo electrónico y usuario son obligatorios.' };
+        return;
+      }
+      if (newPassword) {
+        if (!currentPassword) {
+          accountFeedback.value = { type: 'error', message: 'Ingresa tu contraseña actual para confirmar el cambio.' };
+          return;
+        }
+        if (newPassword.length < 6) {
+          accountFeedback.value = { type: 'error', message: 'La nueva contraseña debe tener al menos 6 caracteres.' };
+          return;
+        }
+        if (newPassword !== confirmPassword) {
+          accountFeedback.value = { type: 'error', message: 'La nueva contraseña y su confirmación no coinciden.' };
+          return;
+        }
+      }
+
+      isSavingAccount.value = true;
+      try {
+        const res = await fetch('/api/auth/me', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            nombre,
+            email,
+            username,
+            rol: (accountForm.value.rol || '').trim(),
+            current_password: currentPassword,
+            new_password: newPassword,
+            confirm_password: confirmPassword
+          })
+        });
+        const data = await res.json();
+        if (res.ok && data.user) {
+          emit('update-user', data.user);
+          emit('toast', data.message || 'Cuenta de administrador actualizada correctamente.');
+          isAccountModalOpen.value = false;
+        } else {
+          accountFeedback.value = { type: 'error', message: data.detail || 'No se pudo actualizar la cuenta.' };
+        }
+      } catch (e) {
+        accountFeedback.value = { type: 'error', message: 'Error de red al guardar los cambios.' };
+      } finally {
+        isSavingAccount.value = false;
+      }
+    }
+
     onMounted(() => {
       fetchAdminUsers();
       fetchSystemEmailConfig();
@@ -586,7 +679,14 @@ export default {
       templateTestFeedback,
       EMAIL_TEMPLATE_OPTIONS,
       openEmailTemplatesTestModal,
-      sendSelectedTemplateTest
+      sendSelectedTemplateTest,
+      isAccountModalOpen,
+      isSavingAccount,
+      showAccountPasswords,
+      accountFeedback,
+      accountForm,
+      openAccountModal,
+      saveAccountChanges
     };
   },
   template: `
@@ -742,6 +842,14 @@ export default {
             class="h-9 px-3 rounded-2xl border border-charcoal-200 bg-offwhite hover:bg-charcoal-100 text-charcoal-600 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors">
             <i class="ph ph-arrow-counter-clockwise text-sm"></i>
             <span>Limpiar</span>
+          </button>
+
+          <button
+            type="button"
+            @click="openAccountModal"
+            class="h-9 px-3 rounded-2xl border border-charcoal-200 hover:border-charcoal-300 bg-white hover:bg-charcoal-50 text-xs font-bold text-charcoal-800 inline-flex items-center gap-1.5 cursor-pointer transition-all shadow-xs whitespace-nowrap">
+            <i class="ph ph-user-gear text-sm text-charcoal-600"></i>
+            <span>Mi Cuenta</span>
           </button>
 
           <button
@@ -1431,6 +1539,114 @@ export default {
               : 'bg-rose-50 border-rose-200 text-rose-700'">
             <i :class="['ph text-base shrink-0', templateTestFeedback.type === 'success' ? 'ph-check-circle text-emerald-600' : 'ph-warning-circle text-rose-600']"></i>
             <span>{{ templateTestFeedback.message }}</span>
+          </div>
+        </div>
+      </ModalBase>
+
+      <!-- MODAL: MI CUENTA DE ADMINISTRADOR SAAS -->
+      <ModalBase
+        v-if="isAccountModalOpen"
+        title="Mi Cuenta de Administrador"
+        subtitle="Actualiza tu nombre, correo, usuario y contraseña de acceso al panel."
+        :confirmLabel="isSavingAccount ? 'Guardando...' : 'Guardar Cambios'"
+        :confirmDisabled="isSavingAccount"
+        size="lg"
+        @close="isAccountModalOpen = false"
+        @confirm="saveAccountChanges">
+        <div class="space-y-4 text-xs">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Nombre completo</label>
+              <input
+                v-model="accountForm.nombre"
+                type="text"
+                placeholder="Administrador General SaaS"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Puesto / Rol</label>
+              <input
+                v-model="accountForm.rol"
+                type="text"
+                placeholder="Gestor de Cuentas y Suscripciones"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Correo electrónico</label>
+              <input
+                v-model="accountForm.email"
+                type="email"
+                placeholder="angggggjfm@gmail.com"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Usuario</label>
+              <input
+                v-model="accountForm.username"
+                type="text"
+                placeholder="angggjfm.quodo"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+          </div>
+
+          <div class="p-4 rounded-2xl bg-charcoal-50 border border-charcoal-200 space-y-3">
+            <div class="flex items-center justify-between">
+              <div>
+                <h4 class="text-xs font-bold text-charcoal-900">Cambiar Contraseña</h4>
+                <p class="text-[11px] text-charcoal-500">Déjalo en blanco si deseas conservar tu contraseña actual.</p>
+              </div>
+              <button
+                type="button"
+                @click="showAccountPasswords = !showAccountPasswords"
+                class="text-[11px] font-semibold text-charcoal-600 hover:text-charcoal-900 inline-flex items-center gap-1 cursor-pointer">
+                <i :class="['ph', showAccountPasswords ? 'ph-eye-slash' : 'ph-eye', 'text-sm']"></i>
+                <span>{{ showAccountPasswords ? 'Ocultar' : 'Mostrar' }}</span>
+              </button>
+            </div>
+
+            <div>
+              <label class="block font-bold text-charcoal-700 mb-1">Contraseña actual</label>
+              <input
+                v-model="accountForm.current_password"
+                :type="showAccountPasswords ? 'text' : 'password'"
+                placeholder="••••••••"
+                autocomplete="current-password"
+                class="w-full px-3.5 py-2 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block font-bold text-charcoal-700 mb-1">Nueva contraseña (mín. 6 caracteres)</label>
+                <input
+                  v-model="accountForm.new_password"
+                  :type="showAccountPasswords ? 'text' : 'password'"
+                  placeholder="Nueva contraseña segura"
+                  autocomplete="new-password"
+                  class="w-full px-3.5 py-2 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+              </div>
+              <div>
+                <label class="block font-bold text-charcoal-700 mb-1">Confirmar nueva contraseña</label>
+                <input
+                  v-model="accountForm.confirm_password"
+                  :type="showAccountPasswords ? 'text' : 'password'"
+                  placeholder="Repite la nueva contraseña"
+                  autocomplete="new-password"
+                  class="w-full px-3.5 py-2 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-if="accountFeedback.message"
+            class="p-3.5 rounded-2xl border text-xs font-medium flex items-center gap-2.5"
+            :class="accountFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'">
+            <i :class="['ph text-base shrink-0', accountFeedback.type === 'success' ? 'ph-check-circle text-emerald-600' : 'ph-warning-circle text-rose-600']"></i>
+            <span>{{ accountFeedback.message }}</span>
           </div>
         </div>
       </ModalBase>

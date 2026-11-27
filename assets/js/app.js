@@ -502,6 +502,10 @@ const App = {
     }
 
     function openConfigModal(section = 'perfil') {
+      if (isAdminSaas.value) {
+        adminSaasRef.value?.openAccountModal?.();
+        return;
+      }
       configInitialSection.value = section;
       isConfigModalOpen.value = true;
     }
@@ -639,7 +643,9 @@ const App = {
           <ViewAdminSaas
             v-if="isAdminSaas"
             ref="adminSaasRef"
+            :user="currentUser"
             @toast="onToast"
+            @update-user="onUpdateUser"
           />
 
           <!-- 2. ROL CLIENTE RH CON SUSCRIPCIÓN VENCIDA O SUSPENDIDA (BLOQUEO DE SEGURIDAD) -->

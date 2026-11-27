@@ -671,7 +671,20 @@ export default {
               </button>
             </div>
 
-            <div :class="!isAdminSaas ? 'pt-1.5 mt-1.5 border-t border-charcoal-100' : ''">
+            <div v-else class="space-y-1">
+              <button 
+                type="button" 
+                @click="close(); openConfig('perfil')"
+                class="w-full px-3 py-2.5 rounded-xl text-left hover:bg-charcoal-50 flex items-center gap-3 transition-all cursor-pointer group">
+                <i class="ph ph-user-gear text-base text-charcoal-500 group-hover:text-charcoal-900 shrink-0 transition-colors"></i>
+                <div class="min-w-0 flex-1">
+                  <p class="text-xs font-bold text-charcoal-900 group-hover:text-black leading-tight truncate tracking-tight">Mi Cuenta Admin</p>
+                  <p class="text-[11px] text-charcoal-400 truncate mt-0.5 font-medium">Correo, usuario y contraseña</p>
+                </div>
+              </button>
+            </div>
+
+            <div class="pt-1.5 mt-1.5 border-t border-charcoal-100">
               <button 
                 type="button"
                 @click="close(); confirmLogout()"

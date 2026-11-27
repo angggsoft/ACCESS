@@ -1770,13 +1770,28 @@ def init_db():
     user_count = cur.execute("SELECT COUNT(*) as c FROM usuarios_sistema").fetchone()["c"]
     if user_count == 0:
         default_users = [
-            ("admin.saas", "admin@quodo.mx", hash_password("admin123"), "Administrador General SaaS", "Gestor de Cuentas y Suscripciones", "ADMIN_SAAS", "Global 24/7", "Consola Suscripciones SaaS", 1),
+            ("angggjfm.quodo", "angggggjfm@gmail.com", hash_password("admin123"), "Administrador General SaaS", "Gestor de Cuentas y Suscripciones", "ADMIN_SAAS", "Global 24/7", "Consola Suscripciones SaaS", 1),
             ("rh.demo", "rh@quodo.mx", hash_password("quodo123"), "Administrador RH", "Recursos Humanos", "CLIENTE_RH", "Oficina", "Multiempresa • Cloud", 1),
         ]
         cur.executemany("""
             INSERT INTO usuarios_sistema (username, email, password_hash, nombre, rol, rol_sistema, turno, nodo, activo)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, default_users)
+
+    # Migración idempotente de credenciales semilla anteriores del Administrador SaaS
+    legacy_admin = cur.execute(
+        "SELECT id FROM usuarios_sistema WHERE rol_sistema = 'ADMIN_SAAS' AND LOWER(username) = 'admin.saas' AND LOWER(email) = 'admin@quodo.mx'"
+    ).fetchone()
+    if legacy_admin:
+        dup_target = cur.execute(
+            "SELECT id FROM usuarios_sistema WHERE (LOWER(username) = 'angggjfm.quodo' OR LOWER(email) = 'angggggjfm@gmail.com') AND id != ?",
+            (legacy_admin["id"],),
+        ).fetchone()
+        if not dup_target:
+            cur.execute(
+                "UPDATE usuarios_sistema SET username = ?, email = ? WHERE id = ?",
+                ("angggjfm.quodo", "angggggjfm@gmail.com", legacy_admin["id"]),
+            )
 
     # Asegurar suscripciones activas para usuarios CLIENTE_RH sin registro en suscripciones
     rh_users = cur.execute("SELECT id, email FROM usuarios_sistema WHERE rol_sistema = 'CLIENTE_RH'").fetchall()
@@ -2370,6 +2385,18 @@ def admin_delete_rh_user(user_id: int) -> Dict[str, Any]:
     conn.commit()
     conn.close()
     return {"ok": True}
+
+
+def verify_user_password(user_id: int, password: str) -> bool:
+    """Verifica si la contraseña en texto plano coincide con la almacenada para el usuario."""
+    if not password:
+        return False
+    conn = get_conn()
+    row = conn.execute("SELECT password_hash FROM usuarios_sistema WHERE id = ?", (user_id,)).fetchone()
+    conn.close()
+    if not row:
+        return False
+    return verify_password(password, row["password_hash"])
 
 
 def update_user_own_account(user_id: int, data: Dict[str, Any]) -> Dict[str, Any]:

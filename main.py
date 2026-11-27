@@ -524,6 +524,34 @@ async def auth_me(user: Dict[str, Any] = Depends(require_auth)):
     return {"status": "success", "user": user, "companies": companies}
 
 
+@app.put("/api/auth/me")
+async def auth_update_me(
+    payload: Dict[str, Any] = Body(...),
+    user: Dict[str, Any] = Depends(require_auth)
+):
+    new_password = str(payload.get("new_password") or "").strip()
+    if new_password:
+        current_password = str(payload.get("current_password") or "")
+        confirm_password = payload.get("confirm_password")
+        if not current_password:
+            raise HTTPException(status_code=400, detail="Ingresa tu contraseña actual para confirmar el cambio de contraseña.")
+        if not db.verify_user_password(user["id"], current_password):
+            raise HTTPException(status_code=400, detail="La contraseña actual es incorrecta.")
+        if len(new_password) < 6:
+            raise HTTPException(status_code=400, detail="La nueva contraseña debe tener al menos 6 caracteres.")
+        if confirm_password is not None and str(confirm_password).strip() != new_password:
+            raise HTTPException(status_code=400, detail="La nueva contraseña y su confirmación no coinciden.")
+
+    res = db.update_user_own_account(user["id"], payload)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "No se pudo actualizar la cuenta."))
+    return {
+        "status": "success",
+        "user": res["user"],
+        "message": "Datos de la cuenta actualizados correctamente."
+    }
+
+
 # ==========================================
 # CONSOLA EXCLUSIVA ADMINISTRADOR SAAS (GESTIÓN DE USUARIOS Y SUSCRIPCIONES)
 # ==========================================
