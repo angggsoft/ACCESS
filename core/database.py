@@ -43,7 +43,7 @@ class DualCursor:
     def _translate_sql(self, sql: str) -> str:
         if not self._is_pg:
             return sql
-        out = sql.replace("?", "%s")
+        out = sql.replace("%", "%%").replace("?", "%s")
         out = out.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
         out = out.replace("INSERT OR IGNORE INTO", "INSERT INTO")
         return out
@@ -1662,7 +1662,8 @@ def init_db():
 
     # Limpieza idempotente de etiquetas largas heredadas en turno (ej. "TI (Mixto (...))", "Matutino (08:00 - 17:00)")
     legacy_turnos = cur.execute(
-        "SELECT id, turno FROM empleados WHERE turno LIKE '% (%:%' OR turno LIKE '% (Mixto%' OR turno LIKE '% (Horario %'"
+        "SELECT id, turno FROM empleados WHERE turno LIKE ? OR turno LIKE ? OR turno LIKE ?",
+        ("% (%:%", "% (Mixto%", "% (Horario %"),
     ).fetchall()
     for lt in legacy_turnos:
         clean_turno = clean_turno_label(lt["turno"])
