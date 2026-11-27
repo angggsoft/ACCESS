@@ -1409,7 +1409,7 @@ export default {
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
                 type="button"
-                @click="systemEmailForm.email_provider = 'BREVO'"
+                @click="systemEmailForm.email_provider = 'BREVO'; if (systemEmailForm.smtp_password === '••••••••') systemEmailForm.smtp_password = '';"
                 class="p-2.5 rounded-xl border text-left transition-all cursor-pointer"
                 :class="systemEmailForm.email_provider === 'BREVO' ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white hover:bg-charcoal-50 text-charcoal-800 border-charcoal-200'">
                 <div class="font-bold flex items-center justify-between">
@@ -1420,7 +1420,7 @@ export default {
               </button>
               <button
                 type="button"
-                @click="systemEmailForm.email_provider = 'RESEND'"
+                @click="systemEmailForm.email_provider = 'RESEND'; if (systemEmailForm.smtp_password === '••••••••') systemEmailForm.smtp_password = '';"
                 class="p-2.5 rounded-xl border text-left transition-all cursor-pointer"
                 :class="systemEmailForm.email_provider === 'RESEND' ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white hover:bg-charcoal-50 text-charcoal-800 border-charcoal-200'">
                 <div class="font-bold flex items-center justify-between">
@@ -1443,8 +1443,8 @@ export default {
           <div v-if="systemEmailForm.email_provider === 'BREVO'" class="p-3 rounded-xl bg-charcoal-50 border border-charcoal-200 text-[11px] text-charcoal-600 leading-relaxed">
             <b class="text-charcoal-900">Cómo usar Brevo gratis de por vida (sin tarjeta ni dominio propio):</b>
             1) Crea tu cuenta gratis en <span class="mono-code font-semibold text-charcoal-800">brevo.com</span>.
-            2) En <i>SMTP &amp; API → API Keys</i> genera una clave y pégala abajo en <b>API Key</b>.
-            3) Usa tu mismo correo verificado en Brevo como <b>Correo Remitente</b>.
+            2) Ve a <i>SMTP &amp; API → pestaña <b>API Keys</b></i> (no uses el usuario de SMTP), genera una clave (<span class="mono-code">xkeysib-...</span>) y pégala en <b>API Key</b>.
+            3) En <b>Correo Remitente Verificado</b> pon tu correo real verificado en Brevo (ej. <span class="mono-code">angggggjfm@gmail.com</span>), no <span class="mono-code">@smtp-brevo.com</span>.
           </div>
 
           <div v-else-if="systemEmailForm.email_provider === 'RESEND'" class="p-3 rounded-xl bg-charcoal-50 border border-charcoal-200 text-[11px] text-charcoal-600 leading-relaxed">
@@ -1478,7 +1478,8 @@ export default {
               <label class="block font-bold text-charcoal-800 mb-1">
                 {{ systemEmailForm.email_provider === 'SMTP' ? 'Usuario / Correo Remitente' : 'Correo Remitente Verificado' }}
               </label>
-              <input v-model="systemEmailForm.smtp_user" type="email" placeholder="angggggjfm@gmail.com"
+              <input v-model="systemEmailForm.smtp_user" type="text" inputmode="email" name="system_sender_email" autocomplete="off"
+                placeholder="angggggjfm@gmail.com"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
             <div>
@@ -1491,7 +1492,8 @@ export default {
                 </button>
               </div>
               <input v-model="systemEmailForm.smtp_password" :type="showSmtpPassword ? 'text' : 'password'"
-                :placeholder="systemEmailForm.email_provider === 'SMTP' ? 'Contraseña SMTP o App Password' : 'Pega aquí tu API Key'"
+                name="system_email_secret" autocomplete="one-time-code" data-lpignore="true" data-1p-ignore="true"
+                :placeholder="systemEmailForm.email_provider === 'BREVO' ? 'xkeysib-...' : (systemEmailForm.email_provider === 'RESEND' ? 're_...' : 'Contraseña SMTP o App Password')"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
           </div>
