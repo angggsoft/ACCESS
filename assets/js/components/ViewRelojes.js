@@ -103,13 +103,44 @@ export default {
       isGuideModalOpen.value = true;
     }
 
-    async function copyWebhookUrl(url) {
+    function getConnectionInfo(dev) {
+      if (!dev) return { host: window.location.hostname, port: '443', protocol: 'HTTPS', path: '', fullUrl: '', token: '' };
+      let host = window.location.hostname;
+      let protocol = window.location.protocol === 'https:' ? 'HTTPS' : 'HTTP';
+      let port = window.location.protocol === 'https:' ? '443' : (window.location.port || '8080');
+      const fullUrl = dev.webhook_url || '';
       try {
-        await navigator.clipboard.writeText(url);
-        emit('toast', 'URL de Webhook Push copiada al portapapeles');
+        if (fullUrl) {
+          const u = new URL(fullUrl);
+          host = u.hostname;
+          protocol = u.protocol === 'https:' ? 'HTTPS' : 'HTTP';
+          port = u.port || (u.protocol === 'https:' ? '443' : '80');
+        }
+      } catch (e) {}
+      const isZk = (dev.marca || 'HIKVISION').toUpperCase() === 'ZKTECO';
+      const path = dev.webhook_path || (isZk ? '/iclock/cdata' : `/api/v1/webhooks/hikvision/${dev.webhook_token || ''}`);
+      return {
+        host,
+        port,
+        protocol,
+        path,
+        fullUrl: fullUrl || `${protocol.toLowerCase()}://${host}${port === '443' || port === '80' ? '' : ':' + port}${path}${isZk && dev.serial ? ('?SN=' + dev.serial) : ''}`,
+        token: isZk ? (dev.serial || '') : (dev.webhook_token || '')
+      };
+    }
+
+    async function copyText(text, label = 'Dato') {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(String(text));
+        emit('toast', `${label} copiado al portapapeles`);
       } catch (e) {
-        emit('toast', url);
+        emit('toast', String(text));
       }
+    }
+
+    async function copyWebhookUrl(url) {
+      await copyText(url, 'URL de Webhook Push');
     }
 
     async function saveNewClock() {
@@ -133,11 +164,27 @@ export default {
         });
         const data = await res.json();
         if (res.ok) {
-          emit('toast', newClock.value.id
-            ? `Reloj '${newClock.value.nombre}' actualizado.`
-            : `Reloj '${newClock.value.nombre}' (${newClock.value.marca}) registrado.`);
+          const isEditing = Boolean(newClock.value.id);
+          const createdName = newClock.value.nombre;
+          const createdMarca = newClock.value.marca;
+          emit('toast', isEditing
+            ? `Reloj '${createdName}' actualizado.`
+            : `Reloj '${createdName}' (${createdMarca}) registrado.`);
           isAddModalOpen.value = false;
           emit('refresh');
+          if (!isEditing) {
+            guideDevice.value = {
+              id: data.id,
+              nombre: data.nombre || createdName,
+              marca: data.marca || createdMarca,
+              modelo: data.modelo || newClock.value.modelo,
+              serial: data.serial || newClock.value.serie,
+              webhook_token: data.webhook_token,
+              webhook_path: data.webhook_path || (createdMarca === 'ZKTECO' ? '/iclock/cdata' : `/api/v1/webhooks/hikvision/${data.webhook_token}`),
+              webhook_url: data.webhook_url
+            };
+            isGuideModalOpen.value = true;
+          }
         } else {
           emit('toast', data.detail || 'Error al registrar reloj', 'error');
         }
@@ -188,6 +235,8 @@ export default {
       openAddModal,
       openEditModal,
       openSetupGuide,
+      getConnectionInfo,
+      copyText,
       copyWebhookUrl,
       saveNewClock,
       deleteClock
@@ -434,38 +483,67 @@ export default {
         </div>
       </ModalBase>
 
-      <!-- MODAL: GUÍA DE CONFIGURACIÓN LOCAL EN RELOJ -->
+      <!-- MODAL: GUÍA DE CONFIGURACIÓN Y CÓDIGO DE CONEXIÓN EN RELOJ -->
       <ModalBase
         v-if="isGuideModalOpen && guideDevice"
-        :title="'Configurar Reloj ' + (guideDevice.marca || 'HIKVISION') + ' — ' + guideDevice.nombre"
+        :title="'Conexión del Reloj ' + (guideDevice.marca || 'HIKVISION') + ' — ' + guideDevice.nombre"
+        subtitle="Copia estos parámetros en la configuración de red del reloj checador físico."
         confirmLabel="Entendido"
         size="lg"
         @close="isGuideModalOpen = false"
         @confirm="isGuideModalOpen = false">
-        <div v-if="(guideDevice.marca || 'HIKVISION') === 'ZKTECO'" class="space-y-3 text-xs">
+        <div v-if="(guideDevice.marca || 'HIKVISION') === 'ZKTECO'" class="space-y-3.5 text-xs">
           <p class="text-charcoal-600">
             En el menú del reloj físico ZKTeco entra a <b>Red / Comm ➔ Ajuste de Servidor en la Nube (Cloud Server / ADMS Setting)</b> y configura estos parámetros:
           </p>
-          <div class="p-4 rounded-2xl bg-offwhite border border-charcoal-200 space-y-2 mono-code">
-            <div><span class="text-charcoal-400">Modo de Servidor:</span> <b class="text-charcoal-900">ADMS / Push SDK</b></div>
-            <div><span class="text-charcoal-400">Dirección IP / Dominio:</span> <b class="text-charcoal-900">Tu dominio Railway o IP del servidor</b></div>
-            <div><span class="text-charcoal-400">Puerto del Servidor:</span> <b class="text-charcoal-900">443 (HTTPS) u 8080 (Local)</b></div>
-            <div><span class="text-charcoal-400">Ruta ADMS automática:</span> <b class="text-indigo-700">/iclock/cdata</b></div>
-            <div><span class="text-charcoal-400">Número de Serie (SN):</span> <b class="text-emerald-700">{{ guideDevice.serial }}</b></div>
+          <div class="p-4 rounded-2xl bg-offwhite border border-charcoal-200 space-y-2.5 mono-code">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0 truncate"><span class="text-charcoal-400">IP / Dominio:</span> <b class="text-charcoal-900">{{ getConnectionInfo(guideDevice).host }}</b></div>
+              <button type="button" @click="copyText(getConnectionInfo(guideDevice).host, 'Dominio')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-sans font-semibold cursor-pointer shrink-0">Copiar</button>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <div><span class="text-charcoal-400">Puerto:</span> <b class="text-charcoal-900">{{ getConnectionInfo(guideDevice).port }}</b> <span class="text-charcoal-400 font-sans">({{ getConnectionInfo(guideDevice).protocol }})</span></div>
+              <button type="button" @click="copyText(getConnectionInfo(guideDevice).port, 'Puerto')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-sans font-semibold cursor-pointer shrink-0">Copiar</button>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <div><span class="text-charcoal-400">Ruta ADMS:</span> <b class="text-indigo-700">{{ getConnectionInfo(guideDevice).path }}</b></div>
+              <button type="button" @click="copyText(getConnectionInfo(guideDevice).path, 'Ruta ADMS')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-sans font-semibold cursor-pointer shrink-0">Copiar</button>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <div><span class="text-charcoal-400">Número de Serie (SN):</span> <b class="text-emerald-700">{{ guideDevice.serial }}</b></div>
+              <button type="button" @click="copyText(guideDevice.serial, 'Número de Serie')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-sans font-semibold cursor-pointer shrink-0">Copiar</button>
+            </div>
           </div>
           <p class="text-[11px] text-charcoal-500">
             El reloj ZKTeco enviará automáticamente sus registros a <code>/iclock/cdata?SN={{ guideDevice.serial }}</code> y los empleados nuevos se registrarán en su primera checada.
           </p>
         </div>
 
-        <div v-else class="space-y-3 text-xs">
+        <div v-else class="space-y-3.5 text-xs">
           <p class="text-charcoal-600">
-            Dado que la comunicación es <b>unidireccional (Reloj ➔ Servidor)</b>, ingresa desde la red local de la sucursal a la interfaz web del reloj Hikvision (<b>Red ➔ Avanzado ➔ Escucha HTTP / HTTP Listening</b>) y coloca estos parámetros:
+            Ingresa a la interfaz web del reloj Hikvision (<b>Red ➔ Avanzado ➔ HTTP(S) ➔ HTTP Listening</b>) y pega estos parámetros:
           </p>
-          <div class="p-4 rounded-2xl bg-offwhite border border-charcoal-200 space-y-2 mono-code">
-            <div><span class="text-charcoal-400">Destino IP / Dominio:</span> <b class="text-charcoal-900">Tu dominio Railway (ej. access.com) o IP local</b></div>
-            <div><span class="text-charcoal-400">URL (Ruta Push):</span> <b class="text-emerald-700">{{ guideDevice.webhook_path }}</b></div>
-            <div><span class="text-charcoal-400">Puerto:</span> <b class="text-charcoal-900">443 (HTTPS en Railway) u 8080 (Local)</b></div>
+          <div class="p-4 rounded-2xl bg-offwhite border border-charcoal-200 space-y-2.5 mono-code">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0 truncate"><span class="text-charcoal-400">IP/Domain Name:</span> <b class="text-charcoal-900">{{ getConnectionInfo(guideDevice).host }}</b></div>
+              <button type="button" @click="copyText(getConnectionInfo(guideDevice).host, 'Dominio')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-sans font-semibold cursor-pointer shrink-0">Copiar</button>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0 truncate"><span class="text-charcoal-400">URL:</span> <b class="text-emerald-700">{{ getConnectionInfo(guideDevice).path }}</b></div>
+              <button type="button" @click="copyText(getConnectionInfo(guideDevice).path, 'URL Push')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-sans font-semibold cursor-pointer shrink-0">Copiar</button>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <div><span class="text-charcoal-400">Port / Protocol:</span> <b class="text-charcoal-900">{{ getConnectionInfo(guideDevice).port }} ({{ getConnectionInfo(guideDevice).protocol }})</b></div>
+              <button type="button" @click="copyText(getConnectionInfo(guideDevice).port, 'Puerto')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-sans font-semibold cursor-pointer shrink-0">Copiar</button>
+            </div>
+            <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-charcoal-200/80">
+              <div class="min-w-0 truncate"><span class="text-charcoal-400">Token:</span> <b class="text-charcoal-900">{{ guideDevice.webhook_token }}</b></div>
+              <button type="button" @click="copyText(guideDevice.webhook_token, 'Token')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-sans font-semibold cursor-pointer shrink-0">Copiar</button>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl bg-charcoal-50 border border-charcoal-200 flex items-center justify-between gap-2">
+            <span class="mono-code text-[11px] text-charcoal-600 truncate">{{ getConnectionInfo(guideDevice).fullUrl }}</span>
+            <button type="button" @click="copyWebhookUrl(getConnectionInfo(guideDevice).fullUrl)" class="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-black text-white text-[11px] font-semibold cursor-pointer shrink-0">Copiar URL completa</button>
           </div>
           <p class="text-[11px] text-charcoal-500">
             Cuando des de alta un empleado directamente en el reloj físico y realice su primera checada, aparecerá automáticamente en la pestaña de <b>Empleados y Biometría</b> de esta sucursal.

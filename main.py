@@ -1710,14 +1710,18 @@ async def api_add_device(
     conn.commit()
     conn.close()
 
+    webhook_path = "/iclock/cdata" if marca == "ZKTECO" else f"/api/v1/webhooks/hikvision/{webhook_token}"
     return {
         "status": "success",
         "id": new_id,
+        "nombre": nombre,
         "estado": "ONLINE",
         "marca": marca,
         "modelo": modelo,
+        "serial": serie,
         "webhook_token": webhook_token,
-        "webhook_url": f"{base_srv}/iclock/cdata?SN={serie}" if marca == "ZKTECO" else f"{base_srv}/api/v1/webhooks/hikvision/{webhook_token}"
+        "webhook_path": webhook_path,
+        "webhook_url": f"{base_srv}/iclock/cdata?SN={serie}" if marca == "ZKTECO" else f"{base_srv}{webhook_path}"
     }
 
 
