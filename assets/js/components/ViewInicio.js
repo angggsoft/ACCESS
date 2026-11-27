@@ -2,25 +2,49 @@
 // Dashboard simplificado: KPIs, row de gráfica optimizada + actividad, y tabla inferior con altura restante y scroll interno
 
 import { ref, computed } from 'vue';
+import ModalBase from './ModalBase.js';
 
-const ACCENT = '#00A5FF';
+const ACCENT = '#41C464';
 
 export default {
   name: 'ViewInicio',
+  components: { ModalBase },
   props: {
     summary: { type: Object, default: () => ({}) },
+    periodStats: { type: Object, default: null },
     recentRecords: { type: Array, default: () => [] },
     devices: { type: Array, default: () => [] },
     employees: { type: Array, default: () => [] },
     areas: { type: Array, default: () => [] },
+    branches: { type: Array, default: () => [] },
+    empresaId: { type: [Number, String, null], default: null },
+    companyName: { type: String, default: '' },
+    sucursalId: { type: [Number, String, null], default: null },
+    branchName: { type: String, default: '' },
     period: { type: String, default: '14d' },
     isSyncing: { type: Boolean, default: false },
     user: { type: Object, default: () => ({ name: 'Operador' }) }
   },
-  emits: ['navigate', 'sync-clock'],
-  setup(props) {
+  emits: ['navigate', 'sync-clock', 'toast'],
+  setup(props, { emit }) {
     const firstName = computed(() => (props.user?.name || 'Operador').split(' ')[0]);
     const hoveredIndex = ref(null);
+    const hoveredHeat = ref(null);
+    const isAllBranches = computed(() => Number(props.sucursalId) === 0 && props.branches.length > 1);
+
+    const isEmailModalOpen = ref(false);
+    const emailSending = ref(false);
+    const emailConfig = ref({
+      is_configured: false,
+      smtp_user: '',
+      destinatario_default: ''
+    });
+    const emailForm = ref({
+      to_email: '',
+      subject: '',
+      notes: '',
+      attach_csv: true
+    });
 
     const periodLabel = computed(() => {
       const map = { hoy: 'Hoy', '7d': '7 días', '14d': '14 días', '30d': '30 días', mes: 'Este mes', all: 'Historial' };
@@ -29,17 +53,25 @@ export default {
 
     const periodDaysCount = computed(() => {
       if (props.period === '7d') return 7;
-      if (props.period === '30d') return 30;
+      if (props.period === '30d' || props.period === 'mes' || props.period === 'all') return 30;
       return 14;
     });
 
-    const todayStr = new Date().toLocaleDateString('sv-SE'); // YYYY-MM-DD local
     const validRecords = computed(() => props.recentRecords.filter(r => !r.es_rebote));
 
-    const checadasHoy = computed(() =>
-      validRecords.value.length
-    );
+    const checadasHoy = computed(() => {
+      if (props.periodStats && typeof props.periodStats.valid_checkins === 'number') {
+        return props.periodStats.valid_checkins;
+      }
+      return validRecords.value.length;
+    });
+    const checadasSubtitle = computed(() => {
+      return props.period === 'hoy' ? 'válidas hoy' : `válidas · ${periodLabel.value}`;
+    });
     const empleadosPresentes = computed(() => {
+      if (props.periodStats && typeof props.periodStats.present_employees === 'number') {
+        return props.periodStats.present_employees;
+      }
       const set = new Set(
         validRecords.value.map(r => r.codigo_empleado)
       );
@@ -51,8 +83,8 @@ export default {
       return props.devices[0].nombre;
     });
 
-    // Serie: checadas válidas por día según periodo
-    const series = computed(() => {
+    // Serie diaria: checadas válidas por día (usada por la matriz y periodos > 1 día)
+    const dailySeries = computed(() => {
       const days = [];
       const count = periodDaysCount.value;
       for (let i = count - 1; i >= 0; i--) {
@@ -60,12 +92,38 @@ export default {
         d.setDate(d.getDate() - i);
         days.push(d.toLocaleDateString('sv-SE'));
       }
+      const backendDaily = props.periodStats?.daily_counts;
+      if (backendDaily && typeof backendDaily === 'object') {
+        return days.map(d => ({ day: d, value: Number(backendDaily[d] || 0) }));
+      }
       const counts = Object.fromEntries(days.map(d => [d, 0]));
       validRecords.value.forEach(r => {
         const k = (r.fecha_hora_display || '').slice(0, 10);
         if (k in counts) counts[k]++;
       });
       return days.map(d => ({ day: d, value: counts[d] }));
+    });
+
+    // Serie de la gráfica: por hora cuando el periodo es 'hoy', por día en los demás periodos
+    const series = computed(() => {
+      if (props.period !== 'hoy') {
+        return dailySeries.value;
+      }
+      const hours = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0'));
+      const backendHourly = props.periodStats?.hourly_counts;
+      if (backendHourly && typeof backendHourly === 'object') {
+        return hours.map(hh => ({ day: `${hh}:00`, value: Number(backendHourly[hh] || 0) }));
+      }
+      const todayKey = new Date().toLocaleDateString('sv-SE');
+      const counts = Object.fromEntries(hours.map(hh => [hh, 0]));
+      validRecords.value.forEach(r => {
+        const raw = r.fecha_hora_display || '';
+        if (raw.slice(0, 10) === todayKey) {
+          const hh = raw.slice(11, 13);
+          if (hh in counts) counts[hh]++;
+        }
+      });
+      return hours.map(hh => ({ day: `${hh}:00`, value: counts[hh] }));
     });
 
     const totalPeriodo = computed(() => series.value.reduce((acc, s) => acc + s.value, 0));
@@ -135,27 +193,106 @@ export default {
       hoveredIndex.value = null;
     }
 
-    // Heatmap de actividad (14 días)
+    const MAX_HEAT_CELLS = 30;
+    const HEAT_LEVEL_STYLES = [
+      { backgroundColor: '#EBEDF0', borderColor: '#EBEDF0' },
+      { backgroundColor: '#C4F2CC', borderColor: '#C4F2CC' },
+      { backgroundColor: '#9BE9A8', borderColor: '#9BE9A8' },
+      { backgroundColor: '#41C464', borderColor: '#41C464' },
+      { backgroundColor: '#2EA14E', borderColor: '#2EA14E' }
+    ];
+
+    // Heatmap de actividad estilo GitHub (máximo 30 cuadros; 24 horas si el periodo es 'hoy')
     const heat = computed(() => {
-      const max = Math.max(1, ...series.value.map(s => s.value));
-      return series.value.map(s => ({
-        day: s.day,
-        value: s.value,
-        level: s.value === 0 ? 0 : s.value / max > 0.5 ? 2 : 1,
-        ratio: s.value / max
-      }));
+      const slice = series.value.slice(-MAX_HEAT_CELLS);
+      const max = Math.max(1, ...slice.map(s => s.value));
+      return slice.map(s => {
+        const ratio = s.value / max;
+        let level = 0;
+        if (s.value > 0) {
+          if (ratio <= 0.25) level = 1;
+          else if (ratio <= 0.5) level = 2;
+          else if (ratio <= 0.75) level = 3;
+          else level = 4;
+        }
+        return {
+          day: s.day,
+          value: s.value,
+          level,
+          ratio
+        };
+      });
     });
 
-    // Matriz: todos los registros en negro y el máximo del periodo en azul Quodo
-    function heatStyle(h) {
-      if (!h.value) return {};
-      return h.ratio >= 1 ? { backgroundColor: ACCENT } : { backgroundColor: '#18181B' };
+    function heatStyle(level) {
+      return HEAT_LEVEL_STYLES[level] || HEAT_LEVEL_STYLES[0];
+    }
+
+    async function loadEmailConfig() {
+      try {
+        const res = await fetch('/api/email/config');
+        const data = await res.json();
+        if (res.ok && data.config) {
+          emailConfig.value = data.config;
+        }
+      } catch (e) {
+        console.error('Error cargando config SMTP:', e);
+      }
+    }
+
+    async function openPeriodEmailModal() {
+      await loadEmailConfig();
+      const companyText = props.companyName || 'Empresa';
+      emailForm.value = {
+        to_email: emailConfig.value.destinatario_default || '',
+        subject: `ACCESS — Reporte de Asistencia (${periodLabel.value}) · ${companyText}`,
+        notes: '',
+        attach_csv: true
+      };
+      isEmailModalOpen.value = true;
+    }
+
+    async function sendPeriodReportEmail() {
+      if (!emailForm.value.to_email || !emailForm.value.to_email.trim()) {
+        emit('toast', 'Ingresa al menos un correo destinatario.', 'error');
+        return;
+      }
+      emailSending.value = true;
+      try {
+        const res = await fetch('/api/dashboard/send-period-report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            empresa_id: props.empresaId ?? null,
+            sucursal_id: props.sucursalId,
+            period: props.period || '14d',
+            to_email: emailForm.value.to_email.trim(),
+            subject: (emailForm.value.subject || '').trim() || `ACCESS — Reporte de Asistencia (${periodLabel.value})`,
+            notes: (emailForm.value.notes || '').trim(),
+            attach_csv: !!emailForm.value.attach_csv
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          emit('toast', data.detail || 'No se pudo enviar el reporte automático.', 'error');
+          return;
+        }
+        emit('toast', data.message || `Reporte enviado a ${emailForm.value.to_email}`, 'info');
+        isEmailModalOpen.value = false;
+      } catch (e) {
+        console.error('Error enviando reporte del periodo:', e);
+        emit('toast', 'Error de red enviando el reporte por correo.', 'error');
+      } finally {
+        emailSending.value = false;
+      }
     }
 
     return {
       firstName,
+      isAllBranches,
       periodLabel,
       checadasHoy,
+      checadasSubtitle,
       empleadosPresentes,
       relojesOnline,
       primaryDeviceName,
@@ -164,9 +301,16 @@ export default {
       chart,
       heat,
       heatStyle,
+      hoveredHeat,
       hoveredIndex,
       handleChartMouseMove,
       handleChartMouseLeave,
+      isEmailModalOpen,
+      emailSending,
+      emailConfig,
+      emailForm,
+      openPeriodEmailModal,
+      sendPeriodReportEmail,
       W,
       H,
       PAD_TOP,
@@ -183,7 +327,7 @@ export default {
           <span class="text-4xl lg:text-5xl font-black text-charcoal-900 tracking-tight leading-none">{{ checadasHoy }}</span>
           <div class="min-w-0">
             <p class="text-sm font-bold text-charcoal-900">Checadas</p>
-            <p class="text-[11px] text-charcoal-400">válidas hoy</p>
+            <p class="text-[11px] text-charcoal-400">{{ checadasSubtitle }}</p>
           </div>
           <i class="ph ph-fingerprint text-2xl text-charcoal-300 ml-auto shrink-0"></i>
         </button>
@@ -229,7 +373,7 @@ export default {
                 </span>
               </div>
               <p class="text-[11px] text-charcoal-400 mt-0.5">
-                Checadas válidas confirmadas por terminal biométrica
+                {{ period === 'hoy' ? 'Checadas válidas por hora confirmadas por terminal biométrica' : 'Checadas válidas confirmadas por terminal biométrica' }}
               </p>
             </div>
 
@@ -249,7 +393,7 @@ export default {
             <i class="ph ph-chart-line-up text-4xl text-charcoal-300 mb-2.5"></i>
             <p class="text-sm font-bold text-charcoal-800">Sin actividad registrada en el periodo ({{ periodLabel }})</p>
             <p class="text-xs text-charcoal-400 mt-1 max-w-sm">
-              {{ devices.length === 0 ? 'Registra un reloj checador Hikvision en esta sucursal para comenzar a recibir eventos en tiempo real.' : 'Cuando los colaboradores chequen en el reloj vinculado, la curva de asistencia se actualizará automáticamente.' }}
+              {{ devices.length === 0 ? (isAllBranches ? 'Registra un reloj checador Hikvision o ZKTeco en tus sucursales para comenzar a recibir eventos en tiempo real.' : 'Registra un reloj checador Hikvision en esta sucursal para comenzar a recibir eventos en tiempo real.') : 'Cuando los colaboradores chequen en el reloj vinculado, la curva de asistencia se actualizará automáticamente.' }}
             </p>
             <button
               v-if="devices.length === 0"
@@ -336,7 +480,7 @@ export default {
               <text
                 v-for="(p, i) in chart.xy"
                 :key="'txt' + i"
-                v-show="i % 2 === 0 || i === series.length - 1"
+                v-show="period === 'hoy' ? (i % 4 === 0 || i === series.length - 1) : (series.length > 14 ? (i % 5 === 0 || i === series.length - 1) : (i % 2 === 0 || i === series.length - 1))"
                 :x="p[0]"
                 :y="H - 6"
                 :text-anchor="i === 0 ? 'start' : (i === series.length - 1 ? 'end' : 'middle')"
@@ -353,27 +497,35 @@ export default {
         <!-- Tarjeta de Actividad (1/3 del row) -->
         <div class="bg-white rounded-3xl p-5 border border-charcoal-200 shadow-sm flex flex-col justify-between">
           <div>
-            <div class="flex items-center justify-between mb-1">
-              <h3 class="text-sm font-semibold text-charcoal-900 flex items-center gap-3"><span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-pulse text-lg text-charcoal-400"></i></span><span>Actividad reciente</span></h3>
-              <span
-                class="text-[11px] font-medium mono-code"
-                :class="devices.length === 0 ? 'text-charcoal-400' : (relojesOnline > 0 ? 'text-charcoal-500' : 'text-rose-600')">
-                {{ devices.length === 0 ? 'SIN RELOJES' : (relojesOnline + '/' + devices.length + ' ONLINE') }}
-              </span>
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <h3 class="text-sm font-semibold text-charcoal-900 flex items-center gap-3 min-w-0">
+                <span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-pulse text-lg text-charcoal-400"></i></span>
+                <span v-if="hoveredHeat" class="mono-code truncate">{{ hoveredHeat.value }} {{ hoveredHeat.value === 1 ? 'checada' : 'checadas' }} · {{ hoveredHeat.day }}</span>
+                <span v-else class="truncate">Actividad reciente</span>
+              </h3>
+              <div class="flex items-center gap-1.5 text-[10px] text-charcoal-400 shrink-0">
+                <span>Menos</span>
+                <span
+                  v-for="lvl in [0, 1, 2, 3, 4]"
+                  :key="'leg-' + lvl"
+                  class="w-2.5 h-2.5 rounded-[3px] border inline-block"
+                  :style="heatStyle(lvl)">
+                </span>
+                <span>Más</span>
+              </div>
             </div>
-            <p class="text-[11px] text-charcoal-400">
-              Frecuencia de asistencia ({{ periodLabel }})
-            </p>
 
-            <div class="grid grid-cols-7 gap-1.5 my-3">
+            <div
+              class="grid gap-1.5 my-3"
+              :class="heat.length === 24 ? 'grid-cols-8' : (heat.length > 14 ? 'grid-cols-10' : 'grid-cols-7')">
               <div
-                v-for="(h, i) in heat.slice(-14)"
-                :key="i"
-                :title="h.day + ': ' + h.value + ' checadas'"
-                class="aspect-square rounded-lg flex items-center justify-center transition-all hover:scale-105 cursor-pointer relative group"
-                :class="h.value ? 'text-white' : 'bg-charcoal-100 text-charcoal-300'"
-                :style="heatStyle(h)">
-                <span class="text-[10px] font-bold mono-code">{{ h.value || '' }}</span>
+                v-for="h in heat"
+                :key="h.day"
+                :title="h.day + ': ' + h.value + (h.value === 1 ? ' checada' : ' checadas')"
+                @mouseenter="hoveredHeat = h"
+                @mouseleave="hoveredHeat = null"
+                class="aspect-square rounded-md border transition-all duration-150 hover:scale-110 hover:ring-2 hover:ring-charcoal-900/15 cursor-pointer"
+                :style="heatStyle(h.level)">
               </div>
             </div>
           </div>
@@ -427,6 +579,7 @@ export default {
                 <th class="py-2.5 px-6">ID</th>
                 <th class="py-2.5 px-4">Colaborador</th>
                 <th class="py-2.5 px-4">Área</th>
+                <th v-if="isAllBranches" class="py-2.5 px-4">Sucursal / Reloj</th>
                 <th class="py-2.5 px-4">Método</th>
                 <th class="py-2.5 px-4">Fecha y Hora Reloj</th>
                 <th class="py-2.5 px-6 text-right">Estatus Pre-Nómina</th>
@@ -455,6 +608,11 @@ export default {
 
                 <td class="py-3 px-4 text-charcoal-600 font-medium">
                   {{ rec.area }}
+                </td>
+
+                <td v-if="isAllBranches" class="py-3 px-4">
+                  <span class="font-semibold text-charcoal-800 block leading-tight">{{ rec.sucursal_nombre || 'Sucursal' }}</span>
+                  <span class="text-[10px] text-charcoal-400 mono-code">{{ rec.reloj_nombre }}</span>
                 </td>
 
                 <td class="py-3 px-4">
@@ -491,6 +649,86 @@ export default {
         </div>
 
       </div>
+
+      <ModalBase
+        v-if="isEmailModalOpen"
+        title="Enviar Reporte del Periodo"
+        :subtitle="'Periodo activo · ' + periodLabel"
+        size="md"
+        confirm-label="Enviar"
+        cancel-label="Cancelar"
+        :confirm-disabled="emailSending || !emailForm.to_email.trim()"
+        :hide-header="emailSending"
+        :hide-footer="emailSending"
+        @close="!emailSending && (isEmailModalOpen = false)"
+        @confirm="sendPeriodReportEmail"
+      >
+        <div
+          v-if="emailSending"
+          class="min-h-[340px] flex flex-col items-center justify-center text-center py-10 px-4"
+        >
+          <i class="ph ph-spinner-gap animate-spin text-3xl text-zinc-900 mb-4"></i>
+          <h4 class="text-lg font-bold text-zinc-900 tracking-tight">Enviando reporte...</h4>
+          <p class="text-xs text-zinc-500 mt-2 max-w-sm leading-relaxed">
+            Generando el resumen automático (<span class="font-semibold text-zinc-700">{{ periodLabel }}</span>) y enviándolo a
+            <span class="font-semibold text-zinc-700">{{ emailForm.to_email }}</span>.
+          </p>
+        </div>
+
+        <div v-else class="flex flex-col gap-4">
+          <div>
+            <label class="block text-xs font-semibold text-zinc-700 mb-1.5">Asunto</label>
+            <input
+              v-model="emailForm.subject"
+              type="text"
+              placeholder="ACCESS — Reporte de Asistencia"
+              class="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900/10"
+            >
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-zinc-700 mb-1.5">
+              Destinatario <span class="text-rose-500">*</span>
+            </label>
+            <input
+              v-model="emailForm.to_email"
+              type="text"
+              placeholder="direccion@empresa.com, rh@empresa.com"
+              class="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900/10"
+            >
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-zinc-700 mb-1.5">Mensaje adjunto</label>
+            <textarea
+              v-model="emailForm.notes"
+              rows="4"
+              placeholder="Escribe un mensaje o nota opcional para incluir en el correo..."
+              class="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 resize-none"
+            ></textarea>
+          </div>
+
+          <div class="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50/70 px-4 py-3">
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-zinc-900">Adjuntar archivo CSV</div>
+              <div class="text-[11px] text-zinc-500 mt-0.5">Incluye el detalle de colaboradores del periodo</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="emailForm.attach_csv"
+              @click="emailForm.attach_csv = !emailForm.attach_csv"
+              class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-zinc-900/15"
+              :class="emailForm.attach_csv ? 'bg-zinc-900' : 'bg-zinc-300'"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200"
+                :class="emailForm.attach_csv ? 'translate-x-6' : 'translate-x-1'"
+              ></span>
+            </button>
+          </div>
+        </div>
+      </ModalBase>
 
     </div>
   `

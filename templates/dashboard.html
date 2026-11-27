@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ACCESS — Sistema de Asistencia Biométrica y Pre-Nómina</title>
+  <title>Access by quodo</title>
 
   <!-- Favicons Dinámicos / Adaptativos según el tema (Modo Claro vs Modo Oscuro) -->
   <link id="favicon-svg" rel="icon" type="image/svg+xml" href="/assets/access.svg?v=3">
@@ -107,6 +107,18 @@
       transition: width 220ms cubic-bezier(0.4, 0, 0.2, 1);
       will-change: width;
     }
+    @keyframes sidebarLogoBounce {
+      0% { transform: scale(1); }
+      25% { transform: scale(0.82); }
+      55% { transform: scale(1.18); }
+      78% { transform: scale(0.95); }
+      100% { transform: scale(1); }
+    }
+    .sidebar-logo-bounce {
+      animation: sidebarLogoBounce 500ms cubic-bezier(0.34, 1.56, 0.64, 1);
+      transform-origin: center center;
+      will-change: transform;
+    }
 
     /* ========================================================
        DYNAMIC ISLAND (iOS Authentic Spring Physics & Material)
@@ -175,10 +187,81 @@
       filter: blur(2px);
     }
 
+    /* ========================================================
+       HEADER MORPH DROPDOWN (iOS Pill-to-Sheet Expansion)
+       ======================================================== */
+    .header-morph-wrap {
+      transition: width 380ms cubic-bezier(0.32, 1.24, 0.64, 1);
+      will-change: width;
+    }
+    .header-morph-card {
+      overflow: hidden;
+      isolation: isolate;
+      transition:
+        width 380ms cubic-bezier(0.32, 1.24, 0.64, 1),
+        height 400ms cubic-bezier(0.32, 1.2, 0.64, 1),
+        border-radius 320ms cubic-bezier(0.32, 1.15, 0.64, 1),
+        box-shadow 300ms ease,
+        background-color 220ms ease,
+        border-color 220ms ease;
+      will-change: width, height;
+    }
+    .header-morph-trigger:active {
+      transform: scale(0.975);
+      transition: transform 110ms cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .morph-body-enter-active {
+      transition:
+        opacity 220ms cubic-bezier(0.16, 1, 0.3, 1) 70ms,
+        transform 340ms cubic-bezier(0.32, 1.25, 0.64, 1) 50ms,
+        filter 220ms ease 60ms;
+    }
+    .morph-body-leave-active {
+      transition:
+        opacity 110ms cubic-bezier(0.4, 0, 1, 1),
+        transform 140ms cubic-bezier(0.4, 0, 1, 1),
+        filter 110ms ease;
+    }
+    .morph-body-enter-from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.96);
+      filter: blur(2px);
+    }
+    .morph-body-leave-to {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+      filter: blur(2px);
+    }
+    .morph-label-swap-enter-active {
+      transition: opacity 180ms ease 40ms, transform 240ms cubic-bezier(0.32, 1.25, 0.64, 1) 40ms;
+    }
+    .morph-label-swap-leave-active {
+      transition: opacity 90ms ease, transform 90ms ease;
+    }
+    .morph-label-swap-enter-from {
+      opacity: 0;
+      transform: translateY(3px) scale(0.97);
+    }
+    .morph-label-swap-leave-to {
+      opacity: 0;
+      transform: translateY(-3px) scale(0.97);
+    }
+
     @media (prefers-reduced-motion: reduce) {
       .dynamic-island,
       .island-swap-enter-active,
-      .island-swap-leave-active {
+      .island-swap-leave-active,
+      .header-morph-wrap,
+      .header-morph-card,
+      .morph-body-enter-active,
+      .morph-body-leave-active,
+      .morph-label-swap-enter-active,
+      .morph-label-swap-leave-active,
+      .sidebar-logo-bounce,
+      .gooey-tooltip-body,
+      .gooey-tooltip-neck,
+      .gooey-tooltip-drop,
+      .gooey-tooltip-content {
         transition-duration: 1ms !important;
         transition-delay: 0ms !important;
         animation: none !important;
@@ -231,6 +314,191 @@
     .new-row-flash {
       animation: rowHighlight 2.2s ease-out;
     }
+
+    /* ========================================================
+       GOOEY TOOLTIP (Liquid Metaball Multi-Placement Tooltip)
+       ======================================================== */
+    .gooey-tooltip-shadow-wrap {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      filter: drop-shadow(0 0 1px rgba(24, 24, 27, 0.16)) drop-shadow(0 12px 24px rgba(24, 24, 27, 0.12)) drop-shadow(0 3px 8px rgba(24, 24, 27, 0.06));
+    }
+    .gooey-tooltip-shadow-wrap.is-dark {
+      filter: drop-shadow(0 12px 24px rgba(24, 24, 27, 0.24)) drop-shadow(0 2px 6px rgba(24, 24, 27, 0.14));
+    }
+    .gooey-tooltip-bg {
+      position: absolute;
+      pointer-events: none;
+    }
+    .gooey-tooltip-body {
+      position: absolute;
+      border-radius: 14px;
+      background-color: var(--gooey-bg, #FFFFFF);
+      opacity: 0;
+      transition:
+        transform 340ms cubic-bezier(0.34, 1.45, 0.64, 1),
+        opacity 150ms ease;
+      will-change: transform, opacity;
+    }
+    .gooey-tooltip-neck {
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      border-radius: 9999px;
+      background-color: var(--gooey-bg, #FFFFFF);
+      opacity: 0;
+      transition:
+        transform 360ms cubic-bezier(0.34, 1.55, 0.64, 1),
+        opacity 140ms ease;
+      will-change: transform, opacity;
+    }
+    .gooey-tooltip-drop {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      border-radius: 9999px;
+      background-color: var(--gooey-bg, #FFFFFF);
+      opacity: 0;
+      transition:
+        transform 400ms cubic-bezier(0.34, 1.65, 0.64, 1) 20ms,
+        opacity 160ms ease 20ms;
+      will-change: transform, opacity;
+    }
+    .gooey-tooltip-content {
+      opacity: 0;
+      transition:
+        opacity 200ms cubic-bezier(0.16, 1, 0.3, 1) 45ms,
+        transform 280ms cubic-bezier(0.34, 1.35, 0.64, 1) 30ms;
+      will-change: transform, opacity;
+    }
+
+    /* Placement: Right (Sidebar) */
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-bg {
+      top: -18px; right: -18px; bottom: -18px; left: -34px;
+    }
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-body {
+      top: 18px; right: 18px; bottom: 18px; left: 34px;
+      transform-origin: left center;
+      transform: translateX(-20px) scale(0.62, 0.84);
+    }
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-neck {
+      left: 25px; top: calc(18px + var(--gooey-arrow-y, 28px)); margin-top: -8px;
+      transform: translateX(-8px) scale(0.5);
+    }
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-drop {
+      left: 16px; top: calc(18px + var(--gooey-arrow-y, 28px)); margin-top: -5px;
+      transform: translateX(4px) scale(0.35);
+    }
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-content {
+      transform: translateX(-10px) scale(0.95);
+      transform-origin: left center;
+    }
+
+    /* Placement: Left */
+    .gooey-tooltip-stage.placement-left .gooey-tooltip-bg {
+      top: -18px; right: -34px; bottom: -18px; left: -18px;
+    }
+    .gooey-tooltip-stage.placement-left .gooey-tooltip-body {
+      top: 18px; right: 34px; bottom: 18px; left: 18px;
+      transform-origin: right center;
+      transform: translateX(20px) scale(0.62, 0.84);
+    }
+    .gooey-tooltip-stage.placement-left .gooey-tooltip-neck {
+      right: 25px; top: calc(18px + var(--gooey-arrow-y, 28px)); margin-top: -8px;
+      transform: translateX(8px) scale(0.5);
+    }
+    .gooey-tooltip-stage.placement-left .gooey-tooltip-drop {
+      right: 16px; top: calc(18px + var(--gooey-arrow-y, 28px)); margin-top: -5px;
+      transform: translateX(-4px) scale(0.35);
+    }
+    .gooey-tooltip-stage.placement-left .gooey-tooltip-content {
+      transform: translateX(10px) scale(0.95);
+      transform-origin: right center;
+    }
+
+    /* Placement: Bottom (Header) */
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-bg {
+      top: -34px; right: -18px; bottom: -18px; left: -18px;
+    }
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-body {
+      top: 34px; right: 18px; bottom: 18px; left: 18px;
+      transform-origin: top center;
+      transform: translateY(-16px) scale(0.84, 0.62);
+    }
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-neck {
+      top: 25px; left: calc(18px + var(--gooey-arrow-x, 100px)); margin-left: -8px;
+      transform: translateY(-8px) scale(0.5);
+    }
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-drop {
+      top: 16px; left: calc(18px + var(--gooey-arrow-x, 100px)); margin-left: -5px;
+      transform: translateY(4px) scale(0.35);
+    }
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-content {
+      transform: translateY(-8px) scale(0.95);
+      transform-origin: top center;
+    }
+
+    /* Placement: Top */
+    .gooey-tooltip-stage.placement-top .gooey-tooltip-bg {
+      top: -18px; right: -18px; bottom: -34px; left: -18px;
+    }
+    .gooey-tooltip-stage.placement-top .gooey-tooltip-body {
+      top: 18px; right: 18px; bottom: 34px; left: 18px;
+      transform-origin: bottom center;
+      transform: translateY(16px) scale(0.84, 0.62);
+    }
+    .gooey-tooltip-stage.placement-top .gooey-tooltip-neck {
+      bottom: 25px; left: calc(18px + var(--gooey-arrow-x, 100px)); margin-left: -8px;
+      transform: translateY(8px) scale(0.5);
+    }
+    .gooey-tooltip-stage.placement-top .gooey-tooltip-drop {
+      bottom: 16px; left: calc(18px + var(--gooey-arrow-x, 100px)); margin-left: -5px;
+      transform: translateY(-4px) scale(0.35);
+    }
+    .gooey-tooltip-stage.placement-top .gooey-tooltip-content {
+      transform: translateY(8px) scale(0.95);
+      transform-origin: bottom center;
+    }
+
+    /* Open state (all placements) */
+    .gooey-tooltip-stage.is-open .gooey-tooltip-body,
+    .gooey-tooltip-stage.is-open .gooey-tooltip-neck,
+    .gooey-tooltip-stage.is-open .gooey-tooltip-drop,
+    .gooey-tooltip-stage.is-open .gooey-tooltip-content {
+      transform: translate(0, 0) scale(1);
+      opacity: 1;
+    }
+
+    /* Closing state */
+    .gooey-tooltip-stage.is-closing .gooey-tooltip-body {
+      opacity: 0;
+      transition:
+        transform 180ms cubic-bezier(0.4, 0, 1, 1),
+        opacity 150ms ease 20ms;
+    }
+    .gooey-tooltip-stage.is-closing .gooey-tooltip-neck {
+      opacity: 0;
+      transition:
+        transform 160ms cubic-bezier(0.4, 0, 1, 1),
+        opacity 140ms ease;
+    }
+    .gooey-tooltip-stage.is-closing .gooey-tooltip-drop {
+      opacity: 0;
+      transition:
+        transform 140ms cubic-bezier(0.4, 0, 1, 1),
+        opacity 120ms ease;
+    }
+    .gooey-tooltip-stage.is-closing .gooey-tooltip-content {
+      opacity: 0;
+      transition:
+        opacity 110ms ease,
+        transform 140ms ease;
+    }
+    .gooey-tooltip-stage.placement-right.is-closing .gooey-tooltip-body { transform: translateX(-16px) scale(0.72, 0.88); }
+    .gooey-tooltip-stage.placement-left.is-closing .gooey-tooltip-body { transform: translateX(16px) scale(0.72, 0.88); }
+    .gooey-tooltip-stage.placement-bottom.is-closing .gooey-tooltip-body { transform: translateY(-12px) scale(0.88, 0.72); }
+    .gooey-tooltip-stage.placement-top.is-closing .gooey-tooltip-body { transform: translateY(12px) scale(0.88, 0.72); }
   </style>
 
   <!-- ES Module Import Map for Vue 3 Production Build -->
@@ -248,7 +516,7 @@
   <div id="app" v-cloak class="h-full w-full"></div>
 
   <!-- Main Vue 3 Application Script -->
-  <script type="module" src="/assets/js/app.js?v=20261113_cloud"></script>
+  <script type="module" src="/assets/js/app.js?v=20261120_period_email"></script>
 
 </body>
 </html>

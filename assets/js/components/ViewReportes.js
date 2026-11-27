@@ -3,10 +3,12 @@
 
 import { ref, computed, watch, onMounted } from 'vue';
 import ModalBase from './ModalBase.js';
+import HeaderSelect from './HeaderSelect.js';
+import HeaderDatePicker from './HeaderDatePicker.js';
 
 export default {
   name: 'ViewReportes',
-  components: { ModalBase },
+  components: { ModalBase, HeaderSelect, HeaderDatePicker },
   props: {
     records: { type: Array, default: () => [] },
     employees: { type: Array, default: () => [] },
@@ -35,15 +37,78 @@ export default {
     const datePreset = ref('mes'); // 'hoy' | 'ayer' | 'semana' | 'quincena' | 'mes' | 'todos' | 'custom'
     const customStartDate = ref('');
     const customEndDate = ref('');
-    const filterBranch = ref('TODAS');
+    const filterBranch = computed(() => (Number(props.sucursalId) > 0 ? String(props.sucursalId) : 'TODAS'));
     const filterEmployee = ref('TODOS');
     const filterReloj = ref('TODOS');
     const filterArea = ref('TODAS');
     const filterStatus = ref('todos'); // 'todos' | 'validas' | 'rebotes'
     const searchQuery = ref('');
 
+    const DEFAULT_SORT_BY_TYPE = {
+      empleados: { key: 'codigo_empleado', dir: 'asc' },
+      bitacora: { key: 'fecha_hora_evento', dir: 'desc' },
+      relojes: { key: 'id', dir: 'asc' },
+      areas: { key: 'codigo', dir: 'asc' }
+    };
+
+    const SORT_OPTIONS_BY_TYPE = {
+      empleados: [
+        { key: 'codigo_empleado', label: 'ID', type: 'code' },
+        { key: 'nombre', label: 'Colaborador', type: 'text' },
+        { key: 'area_nombre', label: 'Área / Turno', type: 'text' },
+        { key: 'dias_asistidos', label: 'Días Asist.', type: 'number' },
+        { key: 'retardos', label: 'Retardos', type: 'number' },
+        { key: 'dias_incompletos', label: 'Incompletos', type: 'number' },
+        { key: 'horas_trabajadas', label: 'Horas Trab.', type: 'number' },
+        { key: 'total_validas', label: 'Válidas', type: 'number' },
+        { key: 'total_rebotes', label: 'Rebotes', type: 'number' },
+        { key: 'estatus', label: 'Estatus Pre-Nómina', type: 'text' }
+      ],
+      bitacora: [
+        { key: 'fecha_hora_evento', label: 'Fecha y Hora', type: 'text' },
+        { key: 'id', label: 'ID', type: 'number' },
+        { key: 'nombre', label: 'Empleado', type: 'text' },
+        { key: 'codigo_empleado', label: 'Código Empleado', type: 'code' },
+        { key: 'area', label: 'Área', type: 'text' },
+        { key: 'reloj_nombre', label: 'Reloj Checador', type: 'text' },
+        { key: 'metodo', label: 'Método', type: 'text' },
+        { key: 'es_rebote', label: 'Estatus', type: 'number' }
+      ],
+      relojes: [
+        { key: 'id', label: 'ID', type: 'number' },
+        { key: 'nombre', label: 'Reloj / Terminal', type: 'text' },
+        { key: 'ip', label: 'Dirección IP', type: 'code' },
+        { key: 'ubicacion', label: 'Ubicación', type: 'text' },
+        { key: 'total_eventos_periodo', label: 'Eventos', type: 'number' },
+        { key: 'validas', label: 'Válidas', type: 'number' },
+        { key: 'rebotes', label: 'Rebotes', type: 'number' },
+        { key: 'usuarios_distintos', label: 'Usuarios Únicos', type: 'number' },
+        { key: 'ultimo_envio', label: 'Último Envío', type: 'text' }
+      ],
+      areas: [
+        { key: 'codigo', label: 'Código', type: 'code' },
+        { key: 'nombre', label: 'Área / Departamento', type: 'text' },
+        { key: 'responsable', label: 'Responsable', type: 'text' },
+        { key: 'turno', label: 'Turno y Horario', type: 'text' },
+        { key: 'plantilla', label: 'Plantilla Total', type: 'number' },
+        { key: 'colaboradores_presentes', label: 'Colaboradores Presentes', type: 'number' },
+        { key: 'cobertura_pct', label: 'Cobertura', type: 'number' },
+        { key: 'total_validas', label: 'Marcajes Válidos', type: 'number' }
+      ]
+    };
+
+    const sortKey = ref(DEFAULT_SORT_BY_TYPE.empleados.key);
+    const sortDir = ref(DEFAULT_SORT_BY_TYPE.empleados.dir);
+    const currentSortOptions = computed(() => SORT_OPTIONS_BY_TYPE[activeReportType.value] || []);
+
     const effectiveSucursalParam = computed(() => {
       return filterBranch.value === 'TODAS' ? '0' : String(filterBranch.value);
+    });
+
+    const activeBranchLabel = computed(() => {
+      if (filterBranch.value === 'TODAS') return 'Todas las sucursales';
+      const found = (props.branches || []).find(b => String(b.id) === String(filterBranch.value));
+      return found ? found.nombre : 'Sucursal seleccionada';
     });
 
     const availableEmployees = computed(() => {
@@ -71,6 +136,49 @@ export default {
       }
       return out;
     });
+
+    const employeeSelectOptions = computed(() => [
+      { value: 'TODOS', label: 'Todos los Empleados', subtitle: 'Plantilla filtrada', icon: 'ph-users-three' },
+      ...availableEmployees.value.map(emp => ({
+        value: emp.codigo_empleado,
+        label: `#${emp.codigo_empleado} - ${emp.nombre}`,
+        subtitle: emp.area_nombre || emp.puesto || '',
+        icon: 'ph-user'
+      }))
+    ]);
+
+    const relojSelectOptions = computed(() => [
+      { value: 'TODOS', label: 'Todos los Relojes', subtitle: 'Todas las terminales', icon: 'ph-fingerprint' },
+      ...availableDevices.value.map(dev => ({
+        value: dev.nombre,
+        label: dev.nombre,
+        subtitle: dev.sucursal_nombre || dev.ip || '',
+        icon: 'ph-fingerprint'
+      }))
+    ]);
+
+    const areaSelectOptions = computed(() => [
+      { value: 'TODAS', label: 'Todas las Áreas', subtitle: 'Todos los departamentos', icon: 'ph-stack' },
+      ...availableAreaOptions.value.map(aName => ({
+        value: aName,
+        label: aName,
+        icon: 'ph-tag'
+      }))
+    ]);
+
+    const statusSelectOptions = [
+      { value: 'todos', label: 'Todos los Registros', subtitle: 'Válidas y rebotes', icon: 'ph-list-bullets' },
+      { value: 'validas', label: 'Solo Checadas Válidas', subtitle: 'Sin rebotes (<180s)', icon: 'ph-check-circle' },
+      { value: 'rebotes', label: 'Solo Rebotes (<180s)', subtitle: 'Marcajes duplicados', icon: 'ph-warning-circle' }
+    ];
+
+    const sortSelectOptions = computed(() =>
+      currentSortOptions.value.map(opt => ({
+        value: opt.key,
+        label: opt.label,
+        icon: 'ph-arrows-down-up'
+      }))
+    );
 
     // Estado del dataset cargado desde backend
     const reportData = ref({
@@ -225,6 +333,18 @@ export default {
       fetchReport();
     }
 
+    function onCustomDateChange(which) {
+      datePreset.value = 'custom';
+      if (customStartDate.value && customEndDate.value && customStartDate.value > customEndDate.value) {
+        if (which === 'start') {
+          customEndDate.value = customStartDate.value;
+        } else {
+          customStartDate.value = customEndDate.value;
+        }
+      }
+      fetchReport();
+    }
+
     // Consulta del reporte al backend con filtros
     async function fetchReport() {
       isLoading.value = true;
@@ -275,13 +395,62 @@ export default {
       }
     }
 
-    // Filtrar tabla en cliente por buscador de texto
+    function compareSortValues(aVal, bVal, type) {
+      if (type === 'number') {
+        const na = Number(aVal ?? 0);
+        const nb = Number(bVal ?? 0);
+        return (Number.isNaN(na) ? 0 : na) - (Number.isNaN(nb) ? 0 : nb);
+      }
+      const sa = String(aVal ?? '').replace(/^#/, '').trim();
+      const sb = String(bVal ?? '').replace(/^#/, '').trim();
+      return sa.localeCompare(sb, 'es', { numeric: true, sensitivity: 'base' });
+    }
+
+    function toggleSort(key) {
+      if (sortKey.value === key) {
+        sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+      } else {
+        sortKey.value = key;
+        const opt = currentSortOptions.value.find(o => o.key === key);
+        sortDir.value = (opt && opt.type === 'number') ? 'desc' : 'asc';
+      }
+    }
+
+    function toggleSortDir() {
+      sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+    }
+
+    function sortIconClass(key) {
+      if (sortKey.value !== key) return 'ph-arrows-down-up text-charcoal-300';
+      return sortDir.value === 'asc' ? 'ph-caret-up text-charcoal-900' : 'ph-caret-down text-charcoal-900';
+    }
+
+    // Filtrar y ordenar tabla en cliente
     const filteredRows = computed(() => {
+      const base = reportData.value.data || [];
       const q = searchQuery.value.trim().toLowerCase();
-      if (!q) return reportData.value.data || [];
-      return (reportData.value.data || []).filter(item => {
-        return Object.values(item).some(val => String(val).toLowerCase().includes(q));
+      const filtered = !q
+        ? [...base]
+        : base.filter(item => Object.values(item).some(val => String(val).toLowerCase().includes(q)));
+
+      const activeKey = sortKey.value;
+      if (!activeKey) return filtered;
+      const opt = currentSortOptions.value.find(o => o.key === activeKey);
+      const valType = opt ? opt.type : 'text';
+      const dirFactor = sortDir.value === 'desc' ? -1 : 1;
+      const fallbackDef = DEFAULT_SORT_BY_TYPE[activeReportType.value];
+
+      filtered.sort((a, b) => {
+        const aVal = activeKey === 'dias_asistidos' ? (a.dias_asistidos ?? a.dias_activos ?? 0) : a[activeKey];
+        const bVal = activeKey === 'dias_asistidos' ? (b.dias_asistidos ?? b.dias_activos ?? 0) : b[activeKey];
+        const cmp = compareSortValues(aVal, bVal, valType);
+        if (cmp !== 0) return cmp * dirFactor;
+        if (fallbackDef && fallbackDef.key !== activeKey) {
+          return compareSortValues(a[fallbackDef.key], b[fallbackDef.key], 'code');
+        }
+        return 0;
       });
+      return filtered;
     });
 
     // Guardar ajustes SMTP desde modal
@@ -391,29 +560,160 @@ export default {
       }
     }
 
+    // Estado del Modal de confirmación de descarga de Pre-Nómina (CSV)
+    const isPayrollDownloadModalOpen = ref(false);
+    const payrollExportDailyBreakdown = ref(false);
+
+    const SPANISH_WEEKDAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+    function csvCell(val) {
+      const str = String(val ?? '');
+      if (/[",\r\n]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    }
+
+    function formatDayColumnHeader(ymd) {
+      const match = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (!match) return String(ymd || '');
+      const y = Number(match[1]);
+      const m = Number(match[2]);
+      const d = Number(match[3]);
+      const dt = new Date(y, m - 1, d);
+      const dayLabel = Number.isNaN(dt.getTime()) ? '' : (SPANISH_WEEKDAYS_SHORT[dt.getDay()] || '');
+      return `${dayLabel} ${match[3]}/${match[2]}/${match[1]}`.trim();
+    }
+
+    function getPayrollDateColumns(items) {
+      const dateSet = new Set();
+      items.forEach(emp => {
+        (emp.dias_detalle || []).forEach(d => {
+          if (d && d.fecha) dateSet.add(String(d.fecha).slice(0, 10));
+        });
+      });
+
+      const startStr = customStartDate.value;
+      const endStr = customEndDate.value;
+      if (startStr && endStr && startStr <= endStr) {
+        const sMatch = startStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const eMatch = endStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (sMatch && eMatch) {
+          const startDt = new Date(Number(sMatch[1]), Number(sMatch[2]) - 1, Number(sMatch[3]));
+          const endDt = new Date(Number(eMatch[1]), Number(eMatch[2]) - 1, Number(eMatch[3]));
+          const diffDays = Math.round((endDt.getTime() - startDt.getTime()) / 86400000);
+          if (diffDays >= 0 && diffDays <= 62) {
+            const pad = (n) => String(n).padStart(2, '0');
+            const cur = new Date(startDt.getTime());
+            while (cur <= endDt) {
+              dateSet.add(`${cur.getFullYear()}-${pad(cur.getMonth() + 1)}-${pad(cur.getDate())}`);
+              cur.setDate(cur.getDate() + 1);
+            }
+          }
+        }
+      }
+
+      return Array.from(dateSet).sort((a, b) => a.localeCompare(b));
+    }
+
+    function formatDayBreakdownCell(dayItem) {
+      if (!dayItem) return '—';
+      if (dayItem.bloques_detalle && dayItem.bloques_detalle.length > 1) {
+        return dayItem.bloques_detalle
+          .map(b => {
+            const ent = b.entrada || 'Sin registro';
+            const sal = b.total_checadas === 0 ? '—' : (b.salida || 'Sin salida');
+            return `B${b.orden_bloque}: E ${ent} / S ${sal}`;
+          })
+          .join(' | ');
+      }
+      const ent = dayItem.entrada || '—';
+      const sal = dayItem.salida || '—';
+      if (dayItem.comida_salida && dayItem.comida_salida !== '—') {
+        const cReg = dayItem.comida_regreso || '—';
+        const cMin = dayItem.comida_minutos ? ` (${dayItem.comida_minutos}m)` : '';
+        return `E: ${ent} | Comida: ${dayItem.comida_salida}-${cReg}${cMin} | S: ${sal}`;
+      }
+      return `E: ${ent} | S: ${sal}`;
+    }
+
+    function triggerCsvDownload(rows, filename, toastMsg = 'Archivo CSV descargado') {
+      const csvContent = '\uFEFF' + rows.map(e => e.join(',')).join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.setAttribute('href', url);
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      emit('toast', toastMsg, 'info');
+    }
+
+    function downloadPayrollCsv() {
+      const items = filteredRows.value;
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const identHeaders = ['Código', 'Colaborador', 'Área', 'Turno'];
+      const summaryHeaders = ['Días Asist.', 'Retardos', 'Incompletos', 'Horas Trab.', 'Válidas', 'Rebotes', 'Estatus Pre-Nómina'];
+
+      const includeDaily = payrollExportDailyBreakdown.value;
+      const dateCols = includeDaily ? getPayrollDateColumns(items) : [];
+      const headers = includeDaily
+        ? [...identHeaders, ...dateCols.map(formatDayColumnHeader), ...summaryHeaders]
+        : [...identHeaders, ...summaryHeaders];
+
+      const rows = [headers.map(csvCell)];
+
+      items.forEach(r => {
+        const identCells = [
+          csvCell(r.codigo_empleado),
+          csvCell(r.nombre || ''),
+          csvCell(r.area_nombre || ''),
+          csvCell(r.turno || '')
+        ];
+        const summaryCells = [
+          csvCell(r.dias_asistidos ?? r.dias_activos ?? 0),
+          csvCell(r.retardos ?? 0),
+          csvCell(r.dias_incompletos ?? 0),
+          csvCell(r.horas_trabajadas ?? 0),
+          csvCell(r.total_validas ?? 0),
+          csvCell(r.total_rebotes ?? 0),
+          csvCell(r.estatus || '')
+        ];
+
+        let dailyCells = [];
+        if (includeDaily) {
+          const dayMap = new Map();
+          (r.dias_detalle || []).forEach(d => {
+            if (d && d.fecha) dayMap.set(String(d.fecha).slice(0, 10), d);
+          });
+          dailyCells = dateCols.map(dateKey => csvCell(formatDayBreakdownCell(dayMap.get(dateKey))));
+        }
+
+        rows.push([...identCells, ...dailyCells, ...summaryCells]);
+      });
+
+      isPayrollDownloadModalOpen.value = false;
+      triggerCsvDownload(
+        rows,
+        includeDaily ? `prenomina_desglose_diario_${dateStr}.csv` : `reporte_empleados_${dateStr}.csv`,
+        includeDaily ? 'Pre-Nómina con desglose diario descargada' : 'Pre-Nómina (CSV) descargada'
+      );
+    }
+
     // Exportar CSV directamente desde el navegador
     function exportCurrentReportCsv() {
+      if (activeReportType.value === 'empleados') {
+        isPayrollDownloadModalOpen.value = true;
+        return;
+      }
+
       const headers = reportData.value.headers || [];
       const rows = [headers];
       const items = filteredRows.value;
 
-      if (activeReportType.value === 'empleados') {
-        items.forEach(r => {
-          rows.push([
-            r.codigo_empleado,
-            `"${(r.nombre || '').replace(/"/g, '""')}"`,
-            `"${(r.area_nombre || '').replace(/"/g, '""')}"`,
-            `"${(r.turno || '').replace(/"/g, '""')}"`,
-            r.dias_asistidos ?? r.dias_activos,
-            r.retardos ?? 0,
-            r.dias_incompletos ?? 0,
-            r.horas_trabajadas ?? 0,
-            r.total_validas,
-            r.total_rebotes,
-            `"${(r.estatus || '').replace(/"/g, '""')}"`
-          ]);
-        });
-      } else if (activeReportType.value === 'bitacora') {
+      if (activeReportType.value === 'bitacora') {
         items.forEach(r => {
           rows.push([
             r.id,
@@ -437,8 +737,7 @@ export default {
             r.validas,
             r.rebotes,
             r.usuarios_distintos,
-            r.ultima_actividad,
-            r.estado
+            `"${String(r.ultimo_envio || r.ultima_actividad || 'Sin envíos').replace(/"/g, '""')}"`
           ]);
         });
       } else if (activeReportType.value === 'areas') {
@@ -457,17 +756,8 @@ export default {
         });
       }
 
-      const csvContent = '\uFEFF' + rows.map(e => e.join(',')).join('\n');
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.setAttribute('href', url);
       const dateStr = new Date().toISOString().slice(0, 10);
-      link.setAttribute('download', `reporte_${activeReportType.value}_${dateStr}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      emit('toast', 'Archivo CSV descargado', 'info');
+      triggerCsvDownload(rows, `reporte_${activeReportType.value}_${dateStr}.csv`);
     }
 
     // Estado del Modal de Resumen de Retardos e Incidencias por Colaborador
@@ -620,18 +910,49 @@ export default {
       }
     }
 
+    function resetSortForActiveReport() {
+      const def = DEFAULT_SORT_BY_TYPE[activeReportType.value] || { key: 'id', dir: 'asc' };
+      sortKey.value = def.key;
+      sortDir.value = def.dir;
+    }
+
     // Resetear filtros
     function resetFilters() {
-      filterBranch.value = 'TODAS';
       filterEmployee.value = 'TODOS';
       filterReloj.value = 'TODOS';
       filterArea.value = 'TODAS';
       filterStatus.value = 'todos';
       searchQuery.value = '';
+      resetSortForActiveReport();
       updateDatePreset('mes');
     }
 
-    watch([activeReportType, filterBranch, filterEmployee, filterReloj, filterArea, filterStatus, () => props.empresaId, () => props.sucursalId], () => {
+    watch(activeReportType, () => {
+      resetSortForActiveReport();
+    });
+
+    watch(() => props.empresaId, (newEmp, oldEmp) => {
+      if (oldEmp !== undefined && newEmp !== oldEmp) {
+        filterEmployee.value = 'TODOS';
+        filterReloj.value = 'TODOS';
+        filterArea.value = 'TODAS';
+        filterStatus.value = 'todos';
+      }
+    });
+
+    watch(filterBranch, () => {
+      if (filterEmployee.value !== 'TODOS' && !availableEmployees.value.some(e => e.codigo_empleado === filterEmployee.value)) {
+        filterEmployee.value = 'TODOS';
+      }
+      if (filterReloj.value !== 'TODOS' && !availableDevices.value.some(d => d.nombre === filterReloj.value)) {
+        filterReloj.value = 'TODOS';
+      }
+      if (filterArea.value !== 'TODAS' && !availableAreaOptions.value.includes(filterArea.value)) {
+        filterArea.value = 'TODAS';
+      }
+    });
+
+    watch([activeReportType, filterBranch, filterEmployee, filterReloj, filterArea, filterStatus, () => props.empresaId], () => {
       fetchReport();
     });
 
@@ -647,6 +968,7 @@ export default {
       customStartDate,
       customEndDate,
       filterBranch,
+      activeBranchLabel,
       filterEmployee,
       filterReloj,
       filterArea,
@@ -654,11 +976,23 @@ export default {
       availableEmployees,
       availableDevices,
       availableAreaOptions,
+      employeeSelectOptions,
+      relojSelectOptions,
+      areaSelectOptions,
+      statusSelectOptions,
+      sortSelectOptions,
       searchQuery,
+      sortKey,
+      sortDir,
+      currentSortOptions,
+      toggleSort,
+      toggleSortDir,
+      sortIconClass,
       reportData,
       filteredRows,
       isLoading,
       updateDatePreset,
+      onCustomDateChange,
       fetchReport,
       resetFilters,
       isEmailModalOpen,
@@ -667,6 +1001,9 @@ export default {
       emailConfig,
       openSendEmailModal,
       sendReportEmail,
+      isPayrollDownloadModalOpen,
+      payrollExportDailyBreakdown,
+      downloadPayrollCsv,
       exportCurrentReportCsv,
       isConfigModalOpen,
       smtpForm,
@@ -694,30 +1031,23 @@ export default {
     <div class="w-full space-y-6 animate-in fade-in duration-150 pb-12">
 
       <!-- SELECTOR DE TIPOS DE REPORTE (TABS EJECUTIVAS) -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
         <button
           v-for="rt in reportTypes"
           :key="rt.id"
           type="button"
           @click="activeReportType = rt.id"
-          class="p-4 rounded-3xl border text-left transition-all cursor-pointer relative group flex flex-col justify-between"
+          class="px-4 py-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2"
           :class="activeReportType === rt.id 
-            ? 'bg-[#18181B] text-white border-transparent shadow-md' 
-            : 'bg-white hover:bg-charcoal-50/80 text-charcoal-800 border-charcoal-200 shadow-sm'">
-          <div>
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-3 min-w-0">
-                <span class="w-5 flex items-center justify-center shrink-0"><i :class="['ph', rt.icon, 'text-lg', activeReportType === rt.id ? 'text-white' : 'text-charcoal-400']"></i></span>
-                <h4 class="font-semibold text-sm tracking-tight leading-snug truncate">{{ rt.label }}</h4>
-              </div>
-              <span v-if="activeReportType === rt.id" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white/20 text-white uppercase tracking-wider shrink-0">
-                Activo
-              </span>
-            </div>
-            <p class="text-[11px] mt-1.5 pl-8 line-clamp-2" :class="activeReportType === rt.id ? 'text-charcoal-300' : 'text-charcoal-500'">
-              {{ rt.desc }}
-            </p>
+            ? 'bg-[#18181B] text-white border-transparent shadow-sm' 
+            : 'bg-white hover:bg-charcoal-50/80 text-charcoal-800 border-charcoal-200 shadow-2xs'">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-5 flex items-center justify-center shrink-0"><i :class="['ph', rt.icon, 'text-base', activeReportType === rt.id ? 'text-white' : 'text-charcoal-400']"></i></span>
+            <h4 class="font-semibold text-xs sm:text-sm tracking-tight leading-snug truncate">{{ rt.label }}</h4>
           </div>
+          <span v-if="activeReportType === rt.id" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white/20 text-white uppercase tracking-wider shrink-0">
+            Activo
+          </span>
         </button>
       </div>
 
@@ -757,92 +1087,95 @@ export default {
         </div>
 
         <!-- Fila Inferior: Selectores de Rango y Catálogos -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3 pt-1 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 pt-1 text-xs">
           
           <!-- Rango Desde -->
           <div>
             <label class="block font-bold text-charcoal-600 mb-1">Fecha Inicial</label>
-            <input
-              type="date"
+            <HeaderDatePicker
               v-model="customStartDate"
-              @change="datePreset = 'custom'; fetchReport()"
-              class="w-full h-9 px-2.5 rounded-xl border border-charcoal-200 bg-white text-xs font-mono focus:ring-2 focus:ring-black focus:outline-none"
+              placeholder="Desde..."
+              ariaLabel="Fecha Inicial"
+              :rangeStart="customStartDate"
+              :rangeEnd="customEndDate"
+              block
+              compact
+              @change="onCustomDateChange('start')"
             />
           </div>
 
           <!-- Rango Hasta -->
           <div>
             <label class="block font-bold text-charcoal-600 mb-1">Fecha Final</label>
-            <input
-              type="date"
+            <HeaderDatePicker
               v-model="customEndDate"
-              @change="datePreset = 'custom'; fetchReport()"
-              class="w-full h-9 px-2.5 rounded-xl border border-charcoal-200 bg-white text-xs font-mono focus:ring-2 focus:ring-black focus:outline-none"
+              placeholder="Hasta..."
+              ariaLabel="Fecha Final"
+              :rangeStart="customStartDate"
+              :rangeEnd="customEndDate"
+              block
+              compact
+              @change="onCustomDateChange('end')"
             />
-          </div>
-
-          <!-- Filtro Sucursal Base / Ámbito -->
-          <div>
-            <label class="block font-bold text-charcoal-600 mb-1">Sucursal</label>
-            <select
-              v-model="filterBranch"
-              class="w-full h-9 px-2.5 rounded-xl border border-charcoal-200 bg-white text-xs font-medium focus:ring-2 focus:ring-black focus:outline-none truncate">
-              <option value="TODAS">Todas (Cruce Empresa)</option>
-              <option v-for="b in branches" :key="b.id" :value="String(b.id)">
-                {{ b.nombre }}
-              </option>
-            </select>
           </div>
 
           <!-- Filtro Colaborador -->
           <div>
             <label class="block font-bold text-charcoal-600 mb-1">Colaborador</label>
-            <select
+            <HeaderSelect
               v-model="filterEmployee"
-              class="w-full h-9 px-2.5 rounded-xl border border-charcoal-200 bg-white text-xs font-medium focus:ring-2 focus:ring-black focus:outline-none truncate">
-              <option value="TODOS">Todos los Empleados</option>
-              <option v-for="emp in availableEmployees" :key="emp.codigo_empleado" :value="emp.codigo_empleado">
-                #{{ emp.codigo_empleado }} - {{ emp.nombre }}
-              </option>
-            </select>
+              :options="employeeSelectOptions"
+              icon="ph-user"
+              ariaLabel="Filtrar por colaborador"
+              menuWidth="w-72"
+              block
+              compact
+              searchable
+              searchPlaceholder="Buscar por ID o nombre..."
+            />
           </div>
 
           <!-- Filtro Reloj Checador -->
           <div>
             <label class="block font-bold text-charcoal-600 mb-1">Reloj Checador</label>
-            <select
+            <HeaderSelect
               v-model="filterReloj"
-              class="w-full h-9 px-2.5 rounded-xl border border-charcoal-200 bg-white text-xs font-medium focus:ring-2 focus:ring-black focus:outline-none truncate">
-              <option value="TODOS">Todos los Relojes</option>
-              <option v-for="dev in availableDevices" :key="dev.id" :value="dev.nombre">
-                {{ dev.nombre }} ({{ dev.sucursal_nombre || dev.ip }})
-              </option>
-            </select>
+              :options="relojSelectOptions"
+              icon="ph-fingerprint"
+              ariaLabel="Filtrar por reloj checador"
+              menuWidth="w-64"
+              block
+              compact
+            />
           </div>
 
           <!-- Filtro Área -->
           <div>
             <label class="block font-bold text-charcoal-600 mb-1">Área / Turno</label>
-            <select
+            <HeaderSelect
               v-model="filterArea"
-              class="w-full h-9 px-2.5 rounded-xl border border-charcoal-200 bg-white text-xs font-medium focus:ring-2 focus:ring-black focus:outline-none truncate">
-              <option value="TODAS">Todas las Áreas</option>
-              <option v-for="aName in availableAreaOptions" :key="aName" :value="aName">
-                {{ aName }}
-              </option>
-            </select>
+              :options="areaSelectOptions"
+              icon="ph-stack"
+              ariaLabel="Filtrar por área"
+              menuWidth="w-64"
+              block
+              compact
+            />
           </div>
 
           <!-- Filtro Estatus Checada -->
           <div>
             <label class="block font-bold text-charcoal-600 mb-1">Filtro Estatus</label>
-            <select
+            <HeaderSelect
               v-model="filterStatus"
-              class="w-full h-9 px-2.5 rounded-xl border border-charcoal-200 bg-white text-xs font-medium focus:ring-2 focus:ring-black focus:outline-none truncate">
-              <option value="todos">Todos los Registros</option>
-              <option value="validas">Solo Checadas Válidas</option>
-              <option value="rebotes">Solo Rebotes (&lt;180s)</option>
-            </select>
+              :options="statusSelectOptions"
+              icon="ph-funnel"
+              ariaLabel="Filtrar por estatus de checada"
+              align="right"
+              menuWidth="w-64"
+              block
+              compact
+            />
           </div>
 
         </div>
@@ -850,32 +1183,40 @@ export default {
       </div>
 
       <!-- TABLA PRINCIPAL DE DATOS DEL REPORTE -->
-      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm overflow-hidden flex flex-col">
+      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm flex flex-col">
         
         <!-- Barra de título y buscador dentro de la tabla -->
-        <div class="p-4 sm:p-5 border-b border-charcoal-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-charcoal-50/50">
+        <div class="p-4 sm:p-5 border-b border-charcoal-100 rounded-t-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-charcoal-50/50">
           <div class="flex items-center gap-3 min-w-0">
             <span class="w-5 flex items-center justify-center shrink-0">
               <i :class="['ph', reportTypes.find(r => r.id === activeReportType)?.icon || 'ph-chart-bar', 'text-lg text-charcoal-400']"></i>
             </span>
-            <div class="min-w-0">
-            <h3 class="text-sm font-semibold text-charcoal-900">{{ reportData.title }}</h3>
-            <p class="text-[11px] text-charcoal-400">
-              {{ filteredRows.length }} registros encontrados
-              <span v-if="customStartDate && customEndDate">• Periodo: {{ customStartDate }} al {{ customEndDate }}</span>
+            <p class="text-xs text-charcoal-500 min-w-0">
+              <b class="text-charcoal-800">{{ filteredRows.length }}</b> registros encontrados
             </p>
-            </div>
           </div>
 
           <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
-            <button
-              v-if="activeReportType === 'empleados'"
-              type="button"
-              @click="openContpaqiModal"
-              class="h-9 px-4 rounded-xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-all shadow-xs">
-              <i class="ph ph-file-txt text-sm"></i>
-              <span>Exportar CONTPAQi (.txt)</span>
-            </button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <HeaderSelect
+                v-model="sortKey"
+                :options="sortSelectOptions"
+                icon="ph-arrows-down-up"
+                prefix="Orden:"
+                ariaLabel="Ordenar reporte por"
+                align="right"
+                menuWidth="w-60"
+                compact
+              />
+              <button
+                type="button"
+                @click="toggleSortDir"
+                :title="sortDir === 'asc' ? 'Orden ascendente (clic para descendente)' : 'Orden descendente (clic para ascendente)'"
+                class="h-9 px-3 rounded-2xl border border-charcoal-200 hover:border-charcoal-300 bg-white hover:bg-charcoal-50 text-xs font-bold text-charcoal-800 inline-flex items-center gap-1.5 cursor-pointer transition-all shadow-xs">
+                <i :class="['ph text-sm text-charcoal-600', sortDir === 'asc' ? 'ph-sort-ascending' : 'ph-sort-descending']"></i>
+                <span>{{ sortDir === 'asc' ? 'Asc' : 'Desc' }}</span>
+              </button>
+            </div>
 
             <div class="relative w-full sm:w-64">
               <i class="ph ph-magnifying-glass absolute left-3 top-2.5 text-charcoal-400 text-sm"></i>
@@ -883,29 +1224,49 @@ export default {
                 type="text"
                 v-model="searchQuery"
                 placeholder="Buscar en el reporte..."
-                class="w-full h-9 pl-9 pr-3 rounded-xl border border-charcoal-200 bg-white text-xs focus:ring-2 focus:ring-black focus:outline-none"
+                class="w-full h-9 pl-9 pr-3 rounded-2xl border border-charcoal-200 bg-white text-xs focus:ring-2 focus:ring-black focus:outline-none"
               />
             </div>
           </div>
         </div>
 
         <!-- TABLA DINÁMICA SEGÚN REPORTE -->
-        <div class="overflow-x-auto">
+        <div class="overflow-x-auto rounded-b-3xl">
           
           <!-- REPORTE 1: EMPLEADOS / PRE-NÓMINA -->
           <table v-if="activeReportType === 'empleados'" class="w-full text-left border-collapse">
             <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50">
-                <th class="py-3 px-5">ID</th>
-                <th class="py-3 px-4">Colaborador</th>
-                <th class="py-3 px-4">Área / Turno</th>
-                <th class="py-3 px-3 text-center">Días Asist.</th>
-                <th class="py-3 px-3 text-center">Retardos</th>
-                <th class="py-3 px-3 text-center">Incompletos</th>
-                <th class="py-3 px-3 text-center">Horas Trab.</th>
-                <th class="py-3 px-3 text-center">Válidas</th>
-                <th class="py-3 px-3 text-center">Rebotes</th>
-                <th class="py-3 px-5 text-right">Estatus Pre-Nómina</th>
+              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+                <th @click="toggleSort('codigo_empleado')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">ID <i :class="['ph text-xs', sortIconClass('codigo_empleado')]"></i></span>
+                </th>
+                <th @click="toggleSort('nombre')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Colaborador <i :class="['ph text-xs', sortIconClass('nombre')]"></i></span>
+                </th>
+                <th @click="toggleSort('area_nombre')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Área / Turno <i :class="['ph text-xs', sortIconClass('area_nombre')]"></i></span>
+                </th>
+                <th @click="toggleSort('dias_asistidos')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Días Asist. <i :class="['ph text-xs', sortIconClass('dias_asistidos')]"></i></span>
+                </th>
+                <th @click="toggleSort('retardos')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Retardos <i :class="['ph text-xs', sortIconClass('retardos')]"></i></span>
+                </th>
+                <th @click="toggleSort('dias_incompletos')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Incompletos <i :class="['ph text-xs', sortIconClass('dias_incompletos')]"></i></span>
+                </th>
+                <th @click="toggleSort('horas_trabajadas')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Horas Trab. <i :class="['ph text-xs', sortIconClass('horas_trabajadas')]"></i></span>
+                </th>
+                <th @click="toggleSort('total_validas')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Válidas <i :class="['ph text-xs', sortIconClass('total_validas')]"></i></span>
+                </th>
+                <th @click="toggleSort('total_rebotes')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Rebotes <i :class="['ph text-xs', sortIconClass('total_rebotes')]"></i></span>
+                </th>
+                <th @click="toggleSort('estatus')" class="py-3 px-5 text-right cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-end gap-1">Estatus Pre-Nómina <i :class="['ph text-xs', sortIconClass('estatus')]"></i></span>
+                </th>
               </tr>
             </thead>
             <tbody class="divide-y divide-charcoal-100 text-xs">
@@ -921,7 +1282,7 @@ export default {
                     <span v-if="row.sucursal_base_nombre" class="px-1.5 py-0.5 rounded bg-charcoal-100 text-charcoal-700 text-[9px] font-bold uppercase tracking-wider">Base: {{ row.sucursal_base_nombre }}</span>
                     <span v-if="row.horario_origen === 'PERSONALIZADO'" class="px-1.5 py-0.5 rounded bg-[#18181B] text-white text-[9px] font-bold uppercase tracking-wider">Personalizado</span>
                     <span v-else-if="row.es_horario_mixto" class="px-1.5 py-0.5 rounded bg-charcoal-100 text-charcoal-700 text-[9px] font-bold uppercase tracking-wider">Mixto</span>
-                    <span class="text-[10px] text-charcoal-400 mono-code">{{ row.horario_esperado || row.turno }}</span>
+                    <span v-if="row.horario_origen !== 'PERSONALIZADO'" class="text-[10px] text-charcoal-400 mono-code">{{ row.horario_nombre || row.turno }}</span>
                   </div>
                 </td>
                 <td class="py-3.5 px-3 text-center mono-code font-bold text-charcoal-900 bg-charcoal-50/50">
@@ -978,14 +1339,28 @@ export default {
           <!-- REPORTE 2: BITÁCORA DETALLADA -->
           <table v-else-if="activeReportType === 'bitacora'" class="w-full text-left border-collapse">
             <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50">
-                <th class="py-3 px-5">ID</th>
-                <th class="py-3 px-4">Empleado</th>
-                <th class="py-3 px-4">Área</th>
-                <th class="py-3 px-4">Reloj Checador</th>
-                <th class="py-3 px-4">Método de Acceso</th>
-                <th class="py-3 px-4">Fecha y Hora</th>
-                <th class="py-3 px-5 text-right">Estatus Anti-Rebote</th>
+              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+                <th @click="toggleSort('id')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">ID <i :class="['ph text-xs', sortIconClass('id')]"></i></span>
+                </th>
+                <th @click="toggleSort('codigo_empleado')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Empleado <i :class="['ph text-xs', sortIconClass('codigo_empleado')]"></i></span>
+                </th>
+                <th @click="toggleSort('area')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Área <i :class="['ph text-xs', sortIconClass('area')]"></i></span>
+                </th>
+                <th @click="toggleSort('reloj_nombre')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Reloj Checador <i :class="['ph text-xs', sortIconClass('reloj_nombre')]"></i></span>
+                </th>
+                <th @click="toggleSort('metodo')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Método de Acceso <i :class="['ph text-xs', sortIconClass('metodo')]"></i></span>
+                </th>
+                <th @click="toggleSort('fecha_hora_evento')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Fecha y Hora <i :class="['ph text-xs', sortIconClass('fecha_hora_evento')]"></i></span>
+                </th>
+                <th @click="toggleSort('es_rebote')" class="py-3 px-5 text-right cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-end gap-1">Estatus Anti-Rebote <i :class="['ph text-xs', sortIconClass('es_rebote')]"></i></span>
+                </th>
               </tr>
             </thead>
             <tbody class="divide-y divide-charcoal-100 text-xs">
@@ -1029,23 +1404,40 @@ export default {
           <!-- REPORTE 3: RELOJES CHECADORES -->
           <table v-else-if="activeReportType === 'relojes'" class="w-full text-left border-collapse">
             <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50">
-                <th class="py-3 px-5">Reloj / Terminal</th>
-                <th class="py-3 px-4">Dirección IP</th>
-                <th class="py-3 px-4">Ubicación</th>
-                <th class="py-3 px-4 text-center">Eventos en Periodo</th>
-                <th class="py-3 px-4 text-center">Checadas Válidas</th>
-                <th class="py-3 px-4 text-center">Rebotes Depurados</th>
-                <th class="py-3 px-4 text-center">Usuarios Únicos</th>
-                <th class="py-3 px-4">Última Actividad</th>
-                <th class="py-3 px-5 text-right">Estado</th>
+              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+                <th @click="toggleSort('nombre')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Reloj / Terminal <i :class="['ph text-xs', sortIconClass('nombre')]"></i></span>
+                </th>
+                <th @click="toggleSort('ip')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Dirección IP <i :class="['ph text-xs', sortIconClass('ip')]"></i></span>
+                </th>
+                <th @click="toggleSort('ubicacion')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Ubicación <i :class="['ph text-xs', sortIconClass('ubicacion')]"></i></span>
+                </th>
+                <th @click="toggleSort('total_eventos_periodo')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Eventos en Periodo <i :class="['ph text-xs', sortIconClass('total_eventos_periodo')]"></i></span>
+                </th>
+                <th @click="toggleSort('validas')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Checadas Válidas <i :class="['ph text-xs', sortIconClass('validas')]"></i></span>
+                </th>
+                <th @click="toggleSort('rebotes')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Rebotes Depurados <i :class="['ph text-xs', sortIconClass('rebotes')]"></i></span>
+                </th>
+                <th @click="toggleSort('usuarios_distintos')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Usuarios Únicos <i :class="['ph text-xs', sortIconClass('usuarios_distintos')]"></i></span>
+                </th>
+                <th @click="toggleSort('ultimo_envio')" class="py-3 px-5 text-right cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-end gap-1">Último Envío <i :class="['ph text-xs', sortIconClass('ultimo_envio')]"></i></span>
+                </th>
               </tr>
             </thead>
             <tbody class="divide-y divide-charcoal-100 text-xs">
               <tr v-for="row in filteredRows" :key="row.id" class="hover:bg-charcoal-50/60 transition-colors">
                 <td class="py-4 px-5">
                   <div class="font-bold text-charcoal-900">{{ row.nombre }}</div>
-                  <div class="text-[10px] text-charcoal-400">{{ row.modelo }}</div>
+                  <div class="text-[10px] text-charcoal-400">
+                    {{ row.modelo }}<span v-if="row.sucursal_nombre"> · Suc. {{ row.sucursal_nombre }}</span>
+                  </div>
                 </td>
                 <td class="py-4 px-4 mono-code text-charcoal-800 font-bold">{{ row.ip }}</td>
                 <td class="py-4 px-4 text-charcoal-700">{{ row.ubicacion }}</td>
@@ -1061,18 +1453,13 @@ export default {
                 <td class="py-4 px-4 text-center mono-code font-bold text-charcoal-900">
                   {{ row.usuarios_distintos }}
                 </td>
-                <td class="py-4 px-4 mono-code text-[11px] text-charcoal-600">
-                  {{ row.ultima_actividad }}
-                </td>
-                <td class="py-4 px-5 text-right">
-                  <span class="text-[11px] font-semibold"
-                    :class="row.estado === 'ONLINE' ? 'text-charcoal-900' : 'text-charcoal-400'">
-                    {{ row.estado }}
-                  </span>
+                <td class="py-4 px-5 text-right mono-code text-[11px]"
+                  :class="(row.ultimo_envio && row.ultimo_envio !== 'Sin envíos') ? 'text-charcoal-700 font-medium' : 'text-charcoal-400'">
+                  {{ row.ultimo_envio || row.ultima_actividad || 'Sin envíos' }}
                 </td>
               </tr>
               <tr v-if="!filteredRows.length">
-                <td colspan="9" class="py-12 text-center text-charcoal-400">
+                <td colspan="8" class="py-12 text-center text-charcoal-400">
                   No se encontraron terminales registradas.
                 </td>
               </tr>
@@ -1082,21 +1469,40 @@ export default {
           <!-- REPORTE 4: ÁREAS Y TURNOS -->
           <table v-else-if="activeReportType === 'areas'" class="w-full text-left border-collapse">
             <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50">
-                <th class="py-3 px-5">Código</th>
-                <th class="py-3 px-4">Área / Departamento</th>
-                <th class="py-3 px-4">Responsable</th>
-                <th class="py-3 px-4">Turno y Horario</th>
-                <th class="py-3 px-4 text-center">Plantilla Total</th>
-                <th class="py-3 px-4 text-center">Colaboradores Presentes</th>
-                <th class="py-3 px-4 text-center">Cobertura</th>
-                <th class="py-3 px-5 text-right">Marcajes Válidos</th>
+              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+                <th @click="toggleSort('codigo')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Código <i :class="['ph text-xs', sortIconClass('codigo')]"></i></span>
+                </th>
+                <th @click="toggleSort('nombre')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Área / Departamento <i :class="['ph text-xs', sortIconClass('nombre')]"></i></span>
+                </th>
+                <th @click="toggleSort('responsable')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Responsable <i :class="['ph text-xs', sortIconClass('responsable')]"></i></span>
+                </th>
+                <th @click="toggleSort('turno')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Turno y Horario <i :class="['ph text-xs', sortIconClass('turno')]"></i></span>
+                </th>
+                <th @click="toggleSort('plantilla')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Plantilla Total <i :class="['ph text-xs', sortIconClass('plantilla')]"></i></span>
+                </th>
+                <th @click="toggleSort('colaboradores_presentes')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Colaboradores Presentes <i :class="['ph text-xs', sortIconClass('colaboradores_presentes')]"></i></span>
+                </th>
+                <th @click="toggleSort('cobertura_pct')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-center gap-1">Cobertura <i :class="['ph text-xs', sortIconClass('cobertura_pct')]"></i></span>
+                </th>
+                <th @click="toggleSort('total_validas')" class="py-3 px-5 text-right cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center justify-end gap-1">Marcajes Válidos <i :class="['ph text-xs', sortIconClass('total_validas')]"></i></span>
+                </th>
               </tr>
             </thead>
             <tbody class="divide-y divide-charcoal-100 text-xs">
               <tr v-for="row in filteredRows" :key="row.id" class="hover:bg-charcoal-50/60 transition-colors">
                 <td class="py-4 px-5 mono-code font-bold text-charcoal-600">{{ row.codigo }}</td>
-                <td class="py-4 px-4 font-bold text-charcoal-900">{{ row.nombre }}</td>
+                <td class="py-4 px-4">
+                  <div class="font-bold text-charcoal-900">{{ row.nombre }}</div>
+                  <div v-if="row.sucursal_nombre" class="text-[10px] text-charcoal-400">Suc. {{ row.sucursal_nombre }}</div>
+                </td>
                 <td class="py-4 px-4 text-charcoal-700 font-medium">{{ row.responsable }}</td>
                 <td class="py-4 px-4">
                   <div class="font-medium text-charcoal-800">{{ row.turno }}</div>
@@ -1156,6 +1562,7 @@ export default {
                   </span>
                 </div>
                 <div class="text-[11px] text-charcoal-500">
+                  Alcance: <b class="text-charcoal-800">{{ activeBranchLabel }}</b> ·
                   Periodo: <b class="text-charcoal-800">{{ customStartDate && customEndDate ? (customStartDate + ' al ' + customEndDate) : 'Histórico completo' }}</b>
                 </div>
               </div>
@@ -1373,6 +1780,48 @@ export default {
         </div>
       </ModalBase>
 
+      <!-- MODAL: CONFIRMACIÓN DE DESCARGA DE PRE-NÓMINA (CSV) -->
+      <ModalBase
+        v-if="isPayrollDownloadModalOpen"
+        title="Descargar Pre-Nómina"
+        confirmLabel="Descargar CSV"
+        :confirmDisabled="!filteredRows.length"
+        size="sm"
+        @close="isPayrollDownloadModalOpen = false"
+        @confirm="downloadPayrollCsv">
+
+        <div class="space-y-4 text-xs">
+          <p class="text-charcoal-600 leading-relaxed">
+            ¿Deseas incluir el desglose por día en el archivo CSV?
+          </p>
+
+          <div
+            @click="payrollExportDailyBreakdown = !payrollExportDailyBreakdown"
+            class="p-3.5 rounded-2xl border transition-all cursor-pointer select-none flex items-center justify-between gap-4"
+            :class="payrollExportDailyBreakdown ? 'border-[#18181B] bg-charcoal-50/70' : 'border-charcoal-200 bg-white hover:bg-charcoal-50/50'">
+            <div class="min-w-0">
+              <div class="font-bold text-charcoal-900">Desglose por día</div>
+              <p class="text-[11px] text-charcoal-500 mt-0.5 leading-snug">
+                Agrega una columna por día con la hora de entrada y salida de cada colaborador.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="payrollExportDailyBreakdown"
+              aria-label="Activar o desactivar desglose por día"
+              @click.stop="payrollExportDailyBreakdown = !payrollExportDailyBreakdown"
+              class="w-11 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 flex items-center"
+              :class="payrollExportDailyBreakdown ? 'bg-[#18181B]' : 'bg-charcoal-200'">
+              <span
+                class="block w-4 h-4 rounded-full bg-white shadow-xs transition-transform"
+                :class="payrollExportDailyBreakdown ? 'translate-x-[24px]' : 'translate-x-[4px]'"></span>
+            </button>
+          </div>
+        </div>
+      </ModalBase>
+
       <!-- MODAL: EXPORTAR LAYOUT CONTPAQi NÓMINAS (.TXT) (DISTRIBUCIÓN HORIZONTAL AMPLIA) -->
       <ModalBase
         v-if="isContpaqiModalOpen"
@@ -1384,7 +1833,7 @@ export default {
         @confirm="downloadContpaqiTxt">
         <div class="space-y-4 text-xs">
           <div class="p-3.5 rounded-2xl bg-offwhite border border-charcoal-200 text-[11px] text-charcoal-600">
-            Se generará un archivo de ancho fijo (<b>Maestro-Detalle</b>) evaluando el rango
+            Se generará un archivo de ancho fijo (<b>Maestro-Detalle</b>) para <b class="text-charcoal-900">{{ activeBranchLabel }}</b> evaluando el rango
             <b class="mono-code">{{ customStartDate || 'últimos 14 días' }}</b> al <b class="mono-code">{{ customEndDate || 'hoy' }}</b>
             según los días laborales y tolerancias de cada área.
           </div>
@@ -1610,6 +2059,7 @@ export default {
                   <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50">
                     <th class="py-2.5 px-4">Fecha</th>
                     <th class="py-2.5 px-3">Entrada</th>
+                    <th class="py-2.5 px-3">Comida</th>
                     <th class="py-2.5 px-3">Salida</th>
                     <th class="py-2.5 px-3 text-center">Horas Trab.</th>
                     <th class="py-2.5 px-3">Terminal / Método</th>
@@ -1635,6 +2085,20 @@ export default {
                       <span v-else class="font-semibold" :class="d.es_retardo ? 'text-rose-600' : 'text-charcoal-800'">
                         {{ d.entrada }}
                       </span>
+                    </td>
+                    <td class="py-3 px-3 mono-code whitespace-nowrap">
+                      <div v-if="d.comida_salida && d.comida_salida !== '—'" class="leading-tight">
+                        <span class="font-semibold" :class="d.es_incidencia_comida ? 'text-amber-700' : 'text-charcoal-700'">
+                          {{ d.comida_salida }} → {{ d.comida_regreso }}
+                        </span>
+                        <div v-if="d.comida_minutos > 0" class="text-[10px]" :class="d.es_incidencia_comida ? 'text-amber-600 font-bold' : 'text-charcoal-400'">
+                          {{ d.comida_minutos }} min
+                        </div>
+                      </div>
+                      <span v-else-if="d.comida_activa" class="text-[11px] font-semibold text-amber-600">
+                        Sin registro
+                      </span>
+                      <span v-else class="text-charcoal-300">—</span>
                     </td>
                     <td class="py-3 px-3 mono-code whitespace-nowrap">
                       <div v-if="d.bloques_detalle && d.bloques_detalle.length > 1" class="space-y-1">
@@ -1675,12 +2139,16 @@ export default {
                             class="inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap"
                             :class="tipo.startsWith('RETARDO')
                               ? 'text-rose-600'
-                              : (tipo.includes('INCOMPLETO') ? 'text-charcoal-600' : 'text-charcoal-700')">
+                              : (tipo.includes('COMIDA')
+                                ? 'text-amber-600'
+                                : (tipo.includes('INCOMPLETO') ? 'text-charcoal-600' : 'text-charcoal-700'))">
                             <i
                               class="ph text-xs"
                               :class="tipo.startsWith('RETARDO')
                                 ? 'ph-clock-countdown'
-                                : (tipo.includes('INCOMPLETO') ? 'ph-warning-circle' : 'ph-pencil-simple-line')"></i>
+                                : (tipo.includes('COMIDA')
+                                  ? 'ph-fork-knife'
+                                  : (tipo.includes('INCOMPLETO') ? 'ph-warning-circle' : 'ph-pencil-simple-line'))"></i>
                             <span>{{ tipo }}</span>
                           </span>
                         </template>

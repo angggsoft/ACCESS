@@ -1,6 +1,110 @@
 // Component: ModalBase
 // Shared modal shell: backdrop, header, content area, footer button tray
 
+export const morphCollapseHooks = {
+  onBeforeEnter(el) {
+    if (el._morphTimer) {
+      clearTimeout(el._morphTimer);
+      el._morphTimer = null;
+    }
+    el.style.transition = '';
+    el.style.height = '0px';
+    el.style.opacity = '0';
+    el.style.transform = 'translateY(-6px) scale(0.97)';
+    el.style.filter = 'blur(2px)';
+    el.style.overflow = 'hidden';
+  },
+  onEnter(el, done) {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      done();
+      return;
+    }
+    void el.offsetHeight;
+    const targetH = el.scrollHeight;
+    el.style.transition = [
+      'height 400ms cubic-bezier(0.32, 1.2, 0.64, 1)',
+      'opacity 220ms cubic-bezier(0.16, 1, 0.3, 1) 60ms',
+      'transform 340ms cubic-bezier(0.32, 1.25, 0.64, 1) 40ms',
+      'filter 220ms ease 50ms'
+    ].join(', ');
+    el.style.height = `${targetH}px`;
+    el.style.opacity = '1';
+    el.style.transform = 'translateY(0) scale(1)';
+    el.style.filter = 'blur(0px)';
+    el._morphTimer = setTimeout(() => {
+      el._morphTimer = null;
+      done();
+    }, 420);
+  },
+  onAfterEnter(el) {
+    if (el._morphTimer) {
+      clearTimeout(el._morphTimer);
+      el._morphTimer = null;
+    }
+    el.style.height = '';
+    el.style.opacity = '';
+    el.style.transform = '';
+    el.style.filter = '';
+    el.style.overflow = '';
+    el.style.transition = '';
+  },
+  onEnterCancelled(el) {
+    if (el._morphTimer) {
+      clearTimeout(el._morphTimer);
+      el._morphTimer = null;
+    }
+  },
+  onBeforeLeave(el) {
+    if (el._morphTimer) {
+      clearTimeout(el._morphTimer);
+      el._morphTimer = null;
+    }
+    const currH = Math.ceil(el.getBoundingClientRect().height) || el.scrollHeight;
+    el.style.transition = '';
+    el.style.height = `${currH}px`;
+    el.style.overflow = 'hidden';
+  },
+  onLeave(el, done) {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      done();
+      return;
+    }
+    void el.offsetHeight;
+    el.style.transition = [
+      'height 340ms cubic-bezier(0.32, 1.12, 0.64, 1)',
+      'opacity 120ms cubic-bezier(0.4, 0, 1, 1)',
+      'transform 160ms cubic-bezier(0.4, 0, 1, 1)',
+      'filter 120ms ease'
+    ].join(', ');
+    el.style.height = '0px';
+    el.style.opacity = '0';
+    el.style.transform = 'translateY(-4px) scale(0.97)';
+    el.style.filter = 'blur(2px)';
+    el._morphTimer = setTimeout(() => {
+      el._morphTimer = null;
+      done();
+    }, 360);
+  },
+  onAfterLeave(el) {
+    if (el._morphTimer) {
+      clearTimeout(el._morphTimer);
+      el._morphTimer = null;
+    }
+    el.style.height = '';
+    el.style.opacity = '';
+    el.style.transform = '';
+    el.style.filter = '';
+    el.style.overflow = '';
+    el.style.transition = '';
+  },
+  onLeaveCancelled(el) {
+    if (el._morphTimer) {
+      clearTimeout(el._morphTimer);
+      el._morphTimer = null;
+    }
+  }
+};
+
 export default {
   name: 'ModalBase',
   props: {
@@ -10,6 +114,8 @@ export default {
     cancelLabel: { type: String, default: 'Cancelar' },
     confirmDisabled: { type: Boolean, default: false },
     hideConfirm: { type: Boolean, default: false },
+    hideHeader: { type: Boolean, default: false },
+    hideFooter: { type: Boolean, default: false },
     size: { type: String, default: 'md' },
     noScroll: { type: Boolean, default: false }
   },
@@ -39,6 +145,7 @@ export default {
         ]">
 
         <div
+          v-if="!hideHeader"
           class="border-b border-charcoal-100 flex items-start justify-between gap-4 sm:gap-6 shrink-0"
           :class="noScroll
             ? 'px-5 py-3.5 sm:px-7 sm:py-4 lg:px-8 lg:py-4'
@@ -65,6 +172,7 @@ export default {
         </div>
 
         <div
+          v-if="!hideFooter"
           class="border-t border-charcoal-100 bg-white rounded-b-3xl shrink-0"
           :class="noScroll
             ? 'px-5 py-3.5 sm:px-7 sm:py-4 lg:px-8 lg:py-4 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3'

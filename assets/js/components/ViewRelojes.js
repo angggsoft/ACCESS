@@ -11,6 +11,7 @@ export default {
   props: {
     devices: { type: Array, default: () => [] },
     areas: { type: Array, default: () => [] },
+    branches: { type: Array, default: () => [] },
     empresaId: { type: [Number, String, null], default: 1 },
     sucursalId: { type: [Number, String, null], default: 1 },
     subscription: { type: Object, default: () => ({}) },
@@ -26,9 +27,11 @@ export default {
     const maxRelojes = computed(() => props.subscription?.max_relojes ?? 1);
     const relojesUsados = computed(() => props.subscription?.relojes_usados ?? props.devices.length);
     const canAddClock = computed(() => relojesUsados.value < maxRelojes.value);
+    const isAllBranches = computed(() => Number(props.sucursalId) === 0 && props.branches.length > 1);
 
     const newClock = ref({
       id: null,
+      sucursal_id: null,
       marca: 'HIKVISION',
       nombre: '',
       modelo: 'DS-K1T320MFWX-B',
@@ -60,15 +63,18 @@ export default {
         emit('toast', `Capacidad alcanzada (${relojesUsados.value}/${maxRelojes.value} relojes contratados). Amplía tu suscripción o libera un reloj.`, 'error');
         return;
       }
+      const targetSuc = (Number(props.sucursalId) > 0 ? Number(props.sucursalId) : (props.branches[0]?.id || 1));
+      const branchAreas = props.areas.filter(a => Number(a.sucursal_id) === Number(targetSuc));
       newClock.value = {
         id: null,
+        sucursal_id: targetSuc,
         marca: 'HIKVISION',
         nombre: '',
         modelo: 'DS-K1T320MFWX-B',
         serie: '',
         ip: 'DHCP / Sucursal',
         puerto: 80,
-        area_asignada: props.areas[0]?.nombre || 'General',
+        area_asignada: branchAreas[0]?.nombre || props.areas[0]?.nombre || 'General',
         ubicacion: 'Acceso Principal',
         red_tipo: 'Cloud Push (HTTP Listening)'
       };
@@ -78,6 +84,7 @@ export default {
     function openEditModal(dev) {
       newClock.value = {
         id: dev.id,
+        sucursal_id: dev.sucursal_id || (Number(props.sucursalId) > 0 ? Number(props.sucursalId) : (props.branches[0]?.id || 1)),
         marca: (dev.marca || 'HIKVISION').toUpperCase(),
         nombre: dev.nombre || '',
         modelo: dev.modelo || 'DS-K1T320MFWX-B',
@@ -121,7 +128,7 @@ export default {
           body: JSON.stringify({
             ...newClock.value,
             empresa_id: props.empresaId,
-            sucursal_id: props.sucursalId
+            sucursal_id: newClock.value.sucursal_id || props.sucursalId
           })
         });
         const data = await res.json();
@@ -175,6 +182,7 @@ export default {
       maxRelojes,
       relojesUsados,
       canAddClock,
+      isAllBranches,
       newClock,
       setBrand,
       openAddModal,
@@ -189,33 +197,45 @@ export default {
     <div class="w-full flex-1 flex flex-col space-y-6 animate-in fade-in duration-150">
 
       <!-- BANNER ARQUITECTURA ONE-WAY PUSH -->
-      <div class="bg-white rounded-3xl p-4 px-6 border border-charcoal-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div class="flex items-center gap-3">
-          <span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-cloud-arrow-up text-lg text-charcoal-400"></i></span>
-          <div>
-            <div class="flex items-center gap-2 flex-wrap">
-              <span class="text-xs font-bold text-charcoal-900">Comunicación Unidireccional Segura (Reloj ➔ Servidor)</span>
-              <span class="text-[11px] mono-code" :class="canAddClock ? 'text-charcoal-400' : 'text-charcoal-900 font-bold'">
-                Cupo: {{ relojesUsados }} / {{ maxRelojes }} relojes
-              </span>
-            </div>
-            <p class="text-[11px] text-charcoal-500">
-              Cada reloj cuenta con un <b>Token de Webhook único</b>. El alta biométrica se realiza localmente en el reloj físico y la terminal sube las checadas automáticamente a este servidor sin necesidad de abrir puertos en la sucursal.
+      <div class="bg-white rounded-3xl p-6 border border-charcoal-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+        <div class="flex items-start gap-4 min-w-0">
+          <span class="w-5 flex items-center justify-center shrink-0 mt-0.5">
+            <i class="ph ph-cloud-arrow-up text-lg text-charcoal-400"></i>
+          </span>
+          <div class="space-y-1.5 min-w-0">
+            <h2 class="text-base font-bold text-charcoal-900 tracking-tight">Relojes Checadores</h2>
+            <p class="text-sm text-charcoal-500 leading-relaxed max-w-2xl">
+              Administra los relojes donde registran su asistencia tus colaboradores. Cada checada se envía automáticamente al sistema conforme ocurre.
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          :disabled="!canAddClock"
-          @click="openAddModal"
-          class="px-4 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 transition-all"
-          :class="canAddClock
-            ? 'bg-[#18181B] hover:bg-black text-white cursor-pointer'
-            : 'bg-charcoal-100 text-charcoal-500 border border-charcoal-200 cursor-not-allowed'">
-          <i :class="['ph text-sm', canAddClock ? 'ph-plus-circle' : 'ph-lock-key']"></i>
-          <span>{{ canAddClock ? 'Agregar Reloj' : ('Límite Alcanzado (' + relojesUsados + '/' + maxRelojes + ' Relojes)') }}</span>
-        </button>
+        <div class="flex items-center gap-5 shrink-0">
+          <!-- KPI de cupo de relojes -->
+          <div class="flex items-center gap-3 sm:pr-5 sm:border-r sm:border-charcoal-100">
+            <span class="text-3xl font-black tracking-tight leading-none mono-code" :class="canAddClock ? 'text-charcoal-900' : 'text-rose-600'">
+              {{ relojesUsados }}<span class="text-charcoal-300 font-bold">/{{ maxRelojes }}</span>
+            </span>
+            <div class="leading-tight">
+              <p class="text-sm font-bold text-charcoal-900">Relojes</p>
+              <p class="text-xs text-charcoal-500">
+                {{ canAddClock ? ((maxRelojes - relojesUsados) + ' disponibles') : 'Cupo completo' }}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            :disabled="!canAddClock"
+            @click="openAddModal"
+            class="px-5 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 shrink-0 transition-all"
+            :class="canAddClock
+              ? 'bg-[#18181B] hover:bg-black text-white cursor-pointer'
+              : 'bg-charcoal-100 text-charcoal-500 border border-charcoal-200 cursor-not-allowed'">
+            <i :class="['ph text-base', canAddClock ? 'ph-plus-circle' : 'ph-lock-key']"></i>
+            <span>{{ canAddClock ? 'Agregar Reloj' : 'Límite Alcanzado' }}</span>
+          </button>
+        </div>
       </div>
 
       <!-- ESTADO VACÍO: SIN RELOJES REGISTRADOS -->
@@ -241,78 +261,83 @@ export default {
       </div>
 
       <!-- DEVICES GRID -->
-      <div v-else class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div v-else class="grid grid-cols-1 xl:grid-cols-2 gap-6">
         <div
           v-for="dev in devices"
           :key="dev.id"
-          class="bg-white rounded-3xl p-6 border border-charcoal-200 shadow-sm flex flex-col justify-between">
+          class="bg-white rounded-3xl p-7 border border-charcoal-200 shadow-sm flex flex-col justify-between gap-6">
           
-          <div>
+          <div class="space-y-6">
             <!-- Top Row -->
-            <div class="flex items-start justify-between gap-4 mb-5">
-              <div class="flex items-center gap-3.5">
-                <span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-fingerprint text-lg text-charcoal-400"></i></span>
-                <div>
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <h3 class="text-sm font-semibold text-charcoal-900">{{ dev.nombre }}</h3>
-                    <span class="text-[10px] mono-code font-semibold uppercase tracking-wider text-charcoal-400">{{ dev.marca || 'HIKVISION' }}</span>
-                    <span class="text-[11px] font-medium flex items-center gap-1.5" :class="dev.estado === 'ONLINE' ? 'text-charcoal-700' : 'text-charcoal-400'">
-                      <span class="w-1.5 h-1.5 rounded-full" :class="dev.estado === 'ONLINE' ? 'bg-emerald-500' : 'bg-charcoal-300'"></span>
-                      {{ dev.estado === 'ONLINE' ? 'En línea' : 'Sin conexión' }}
-                    </span>
-                  </div>
-                  <p class="text-xs text-charcoal-500">{{ dev.area_asignada }} • {{ dev.ubicacion }}</p>
-                </div>
-              </div>
-
-              <span class="text-[11px] mono-code text-charcoal-400 break-all text-right max-w-[45%]">
-                {{ (dev.marca || 'HIKVISION') === 'ZKTECO' ? ('SN: ' + dev.serial) : ('Token: ' + dev.webhook_token) }}
+            <div class="flex items-start gap-4">
+              <span class="w-5 flex items-center justify-center shrink-0 mt-0.5">
+                <i class="ph ph-fingerprint text-lg text-charcoal-400"></i>
               </span>
+              <div class="min-w-0 flex-1 space-y-1.5">
+                <div class="flex items-center gap-2.5 flex-wrap">
+                  <h3 class="text-base font-bold text-charcoal-900 tracking-tight">{{ dev.nombre }}</h3>
+                  <span v-if="dev.sucursal_nombre" class="text-xs font-semibold px-2.5 py-1 rounded-full bg-charcoal-100 text-charcoal-700">{{ dev.sucursal_nombre }}</span>
+                  <span class="text-xs mono-code font-semibold uppercase tracking-wider text-charcoal-400">{{ dev.marca || 'HIKVISION' }}</span>
+                </div>
+                <p class="text-sm text-charcoal-600">{{ dev.area_asignada }} • {{ dev.ubicacion }}</p>
+                <p class="text-xs font-medium flex items-center gap-1.5 text-charcoal-500">
+                  <i class="ph ph-clock-clockwise text-sm text-charcoal-400"></i>
+                  <span>{{ dev.ultima_sincronizacion ? ('Última actualización ' + dev.ultima_sincronizacion) : 'Sin actualizaciones' }}</span>
+                </p>
+              </div>
             </div>
 
             <!-- Hardware Specs Grid -->
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 p-4 rounded-3xl bg-offwhite border border-charcoal-200/80 text-xs">
-              <div>
-                <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Modelo</span>
-                <span class="font-bold text-charcoal-900 mono-code">{{ dev.modelo }}</span>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-5 rounded-3xl bg-offwhite border border-charcoal-200/80">
+              <div class="space-y-1">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">Modelo</span>
+                <span class="text-sm font-semibold text-charcoal-900 mono-code block break-words">{{ dev.modelo }}</span>
               </div>
-              <div>
-                <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Protocolo</span>
-                <span class="font-bold text-charcoal-900 flex items-center gap-1">
-                  <i class="ph ph-cloud-arrow-up"></i>
+              <div class="space-y-1">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">Protocolo</span>
+                <span class="text-sm font-semibold text-charcoal-900 flex items-center gap-1.5">
+                  <i class="ph ph-cloud-arrow-up text-base text-charcoal-400"></i>
                   {{ (dev.marca || 'HIKVISION') === 'ZKTECO' ? 'ADMS /iclock' : 'ISAPI Push' }}
                 </span>
               </div>
-              <div>
-                <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Eventos Recibidos</span>
-                <span class="font-bold text-charcoal-900 mono-code">{{ dev.total_eventos }} checadas</span>
+              <div class="space-y-1">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">Eventos recibidos</span>
+                <span class="text-sm font-semibold text-charcoal-900 mono-code block">{{ dev.total_eventos }} checadas</span>
               </div>
-              <div class="col-span-2">
-                <span class="text-[10px] font-bold uppercase text-charcoal-400 block">No. Serie / Identificador</span>
-                <span class="font-semibold text-charcoal-700 mono-code text-[11px]">{{ dev.serial }}</span>
+              <div class="space-y-1">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">Última actualización</span>
+                <span class="text-sm font-medium text-charcoal-700 mono-code block">{{ dev.ultima_sincronizacion || 'Sin registros' }}</span>
               </div>
-              <div>
-                <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Último Evento Push</span>
-                <span class="font-medium text-charcoal-600 mono-code text-[11px]">{{ dev.ultima_sincronizacion || 'Reciente' }}</span>
+              <div class="space-y-1 sm:col-span-2">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">No. serie / Identificador</span>
+                <span class="text-sm font-medium text-charcoal-700 mono-code block break-all">{{ dev.serial }}</span>
+              </div>
+              <div class="space-y-1 sm:col-span-2">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">
+                  {{ (dev.marca || 'HIKVISION') === 'ZKTECO' ? 'Serial ADMS' : 'Token de enlace' }}
+                </span>
+                <span class="text-sm font-medium text-charcoal-700 mono-code block break-all">
+                  {{ (dev.marca || 'HIKVISION') === 'ZKTECO' ? dev.serial : dev.webhook_token }}
+                </span>
               </div>
             </div>
           </div>
 
           <!-- Action Buttons -->
-          <div class="pt-5 mt-5 border-t border-charcoal-100 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2 flex-wrap">
+          <div class="pt-5 border-t border-charcoal-100 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 flex-wrap">
               <button
                 type="button"
                 @click="openSetupGuide(dev)"
-                class="px-3.5 py-2 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer">
-                <i class="ph ph-book-open-text"></i>
+                class="px-4 py-2.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer">
+                <i class="ph ph-book-open-text text-base"></i>
                 <span>Guía de Enlace</span>
               </button>
               <button
                 type="button"
                 @click="openEditModal(dev)"
-                class="px-3.5 py-2 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer">
-                <i class="ph ph-pencil-simple"></i>
+                class="px-4 py-2.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer">
+                <i class="ph ph-pencil-simple text-base"></i>
                 <span>Editar</span>
               </button>
             </div>
@@ -321,8 +346,8 @@ export default {
               type="button"
               :disabled="busyDeviceId === dev.id"
               @click="deleteClock(dev)"
-              class="px-3.5 py-2 rounded-full text-charcoal-500 hover:text-rose-700 hover:bg-rose-50 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50">
-              <i class="ph ph-trash"></i>
+              class="px-4 py-2.5 rounded-full text-charcoal-500 hover:text-rose-700 hover:bg-rose-50 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50">
+              <i class="ph ph-trash text-base"></i>
               <span>Eliminar Reloj</span>
             </button>
           </div>
@@ -387,6 +412,12 @@ export default {
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div v-if="isAllBranches && branches.length > 1 && !newClock.id" class="sm:col-span-2">
+              <label class="block font-bold text-charcoal-800 mb-1">Sucursal Destino</label>
+              <select v-model="newClock.sucursal_id" class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white">
+                <option v-for="b in branches" :key="b.id" :value="b.id">{{ b.nombre }}</option>
+              </select>
+            </div>
             <div>
               <label class="block font-bold text-charcoal-800 mb-1">Área Principal Asignada</label>
               <select v-model="newClock.area_asignada" class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white">

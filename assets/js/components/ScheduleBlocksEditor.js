@@ -367,9 +367,9 @@ export default {
     };
   },
   template: `
-    <div ref="editorRootRef" class="space-y-2.5 text-xs">
+    <div ref="editorRootRef" class="h-full flex flex-col gap-2.5 text-xs">
       <!-- Barra compacta de llenado rápido con Slider de Tiempo Propio -->
-      <div class="px-3.5 py-2.5 rounded-2xl bg-offwhite border border-charcoal-200 flex flex-wrap items-center justify-between gap-2.5">
+      <div class="shrink-0 px-3.5 py-2.5 rounded-2xl bg-offwhite border border-charcoal-200 flex flex-wrap items-center justify-between gap-2.5">
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-[11px] font-bold text-charcoal-600 uppercase tracking-wider flex items-center gap-1.5">
             <span class="w-4 flex items-center justify-center shrink-0"><i class="ph ph-clock text-sm text-charcoal-400"></i></span>
@@ -512,12 +512,12 @@ export default {
         </button>
       </div>
 
-      <!-- Matriz semanal compacta de 7 días (sin scroll) -->
-      <div class="rounded-2xl border border-charcoal-200 divide-y divide-charcoal-100 bg-white">
+      <!-- Matriz semanal compacta de 7 días (estirable a todo el alto) -->
+      <div class="flex-1 rounded-2xl border border-charcoal-200 divide-y divide-charcoal-100 bg-white flex flex-col">
         <div
           v-for="day in WEEK_DAYS"
           :key="day.num"
-          class="px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors"
+          class="flex-1 px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors"
           :class="blocksByDay[day.num].length ? 'bg-white' : 'bg-offwhite/50'">
 
           <!-- Toggle día -->
@@ -699,7 +699,7 @@ export default {
       </div>
 
       <!-- Alertas de validación -->
-      <div v-if="validationErrors.length" class="px-3.5 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 space-y-0.5">
+      <div v-if="validationErrors.length" class="shrink-0 px-3.5 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 space-y-0.5">
         <div v-for="(err, idx) in validationErrors" :key="idx" class="flex items-start gap-1.5 text-[11px] font-semibold">
           <i class="ph ph-warning-circle text-sm text-rose-600 shrink-0 mt-0.5"></i>
           <span>{{ err }}</span>
@@ -707,7 +707,7 @@ export default {
       </div>
 
       <!-- Barra resumen inferior compacta -->
-      <div class="px-3.5 py-2 rounded-2xl bg-charcoal-50 border border-charcoal-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <div class="shrink-0 px-3.5 py-2 rounded-2xl bg-charcoal-50 border border-charcoal-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div class="flex items-center gap-2 text-charcoal-700 font-semibold">
           <span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-clock-user text-base text-charcoal-400"></i></span>
           <span>{{ summaryStats.activeDays }} {{ summaryStats.activeDays === 1 ? 'día laboral activo' : 'días laborales activos' }}</span>

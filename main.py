@@ -231,13 +231,20 @@ async def auth_login(request: Request, response: Response, payload: Dict[str, An
     identifier = str(payload.get("email") or payload.get("username") or "").strip()
     password = str(payload.get("password") or "")
 
-    user = db.authenticate_user(identifier, password)
-    if not user:
+    auth_res = db.authenticate_user_detailed(identifier, password)
+    if not auth_res.get("ok"):
+        reason = auth_res.get("reason")
+        if reason in ("email_unverified", "pending_approval", "rejected", "inactive"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=auth_res.get("detail") or "Tu cuenta no se encuentra habilitada para iniciar sesión."
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Credenciales incorrectas o cuenta desactivada. Verifique su usuario o contraseña."
         )
 
+    user = auth_res["user"]
     token = db.create_user_session(user["id"], user["username"], duration_hours=24)
     is_https = (request.url.scheme == "https") or (request.headers.get("x-forwarded-proto") == "https")
     response.set_cookie(
@@ -249,6 +256,253 @@ async def auth_login(request: Request, response: Response, payload: Dict[str, An
         samesite="lax"
     )
     return {"status": "success", "user": user, "token": token}
+
+
+@app.post("/api/auth/register")
+async def auth_register(request: Request, payload: Dict[str, Any] = Body(...)):
+    nombre = str(payload.get("nombre") or payload.get("name") or "").strip()
+    email = str(payload.get("email") or "").strip()
+    password = str(payload.get("password") or "")
+    empresa_solicitada = str(payload.get("empresa") or payload.get("empresa_solicitada") or "").strip()
+    rol = str(payload.get("rol") or "Recursos Humanos").strip()
+
+    sys_cfg = db.get_system_email_config(mask_password=False)
+    if not sys_cfg.get("is_configured"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El servicio de correo del sistema aún no está configurado para verificar cuentas nuevas. Contacta al administrador."
+        )
+
+    res = db.register_pending_user(
+        nombre=nombre,
+        email=email,
+        password=password,
+        empresa_solicitada=empresa_solicitada,
+        rol=rol
+    )
+    if not res.get("ok"):
+        code = res.get("code")
+        status_code = status.HTTP_409_CONFLICT if code in ("duplicate", "already_pending") else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=status_code, detail=res.get("error", "No se pudo completar el registro."))
+
+    new_u = res["user"]
+    code_res = db.create_registration_verification_code(new_u["email"], expires_minutes=10, cooldown_seconds=0)
+    if not code_res.get("ok"):
+        raise HTTPException(
+            status_code=code_res.get("status_code", status.HTTP_400_BAD_REQUEST),
+            detail=code_res.get("error", "No se pudo generar el código de verificación.")
+        )
+
+    html_body = mailer.generate_registration_verification_code_html(
+        user_name=code_res["nombre"],
+        user_email=code_res["email"],
+        code=code_res["code"],
+        expires_minutes=code_res["expires_minutes"]
+    )
+    text_body = (
+        f"Hola {code_res['nombre']},\n\n"
+        f"Tu código de verificación de 6 dígitos para confirmar tu registro en ACCESS es: {code_res['code']}\n"
+        f"Este código expira en {code_res['expires_minutes']} minutos."
+    )
+    mail_res = await asyncio.to_thread(
+        mailer.send_email_message,
+        to_email=code_res["email"],
+        subject="ACCESS — Código de verificación para confirmar tu registro",
+        html_content=html_body,
+        text_content=text_body,
+        config_override=sys_cfg
+    )
+    if not mail_res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="No se pudo enviar el código de verificación a tu correo. Verifica la configuración SMTP o intenta más tarde."
+        )
+
+    return {
+        "status": "success",
+        "requires_verification": True,
+        "email": code_res["email"],
+        "masked_email": code_res["masked_email"],
+        "expires_in_minutes": code_res["expires_minutes"],
+        "message": "Te enviamos un código de 6 dígitos a tu correo para confirmar tu registro."
+    }
+
+
+@app.post("/api/auth/register/resend")
+async def auth_register_resend(payload: Dict[str, Any] = Body(...)):
+    email = str(payload.get("email") or "").strip().lower()
+    sys_cfg = db.get_system_email_config(mask_password=False)
+    if not sys_cfg.get("is_configured"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El servicio de correo del sistema aún no está configurado."
+        )
+
+    code_res = db.create_registration_verification_code(email, expires_minutes=10, cooldown_seconds=45)
+    if not code_res.get("ok"):
+        raise HTTPException(
+            status_code=code_res.get("status_code", status.HTTP_400_BAD_REQUEST),
+            detail=code_res.get("error", "No se pudo reenviar el código.")
+        )
+
+    html_body = mailer.generate_registration_verification_code_html(
+        user_name=code_res["nombre"],
+        user_email=code_res["email"],
+        code=code_res["code"],
+        expires_minutes=code_res["expires_minutes"]
+    )
+    text_body = (
+        f"Hola {code_res['nombre']},\n\n"
+        f"Tu nuevo código de verificación de 6 dígitos para confirmar tu registro en ACCESS es: {code_res['code']}\n"
+        f"Este código expira en {code_res['expires_minutes']} minutos."
+    )
+    mail_res = await asyncio.to_thread(
+        mailer.send_email_message,
+        to_email=code_res["email"],
+        subject="ACCESS — Nuevo código de verificación de registro",
+        html_content=html_body,
+        text_content=text_body,
+        config_override=sys_cfg
+    )
+    if not mail_res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="No se pudo reenviar el código de verificación."
+        )
+
+    return {
+        "status": "success",
+        "masked_email": code_res["masked_email"],
+        "message": "Nuevo código de verificación enviado a tu correo."
+    }
+
+
+@app.post("/api/auth/register/verify")
+async def auth_register_verify(request: Request, payload: Dict[str, Any] = Body(...)):
+    email = str(payload.get("email") or "").strip().lower()
+    code = str(payload.get("code") or "").strip()
+
+    res = db.verify_registration_email_code(email, code)
+    if not res.get("ok"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error", "Código inválido."))
+
+    new_u = res["user"]
+    admin_notified = False
+    if not res.get("already_verified"):
+        admin_email = db.get_admin_notification_email()
+        sys_cfg = db.get_system_email_config(mask_password=False)
+        base_url = config.PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
+        admin_panel_url = f"{base_url}/dashboard" if base_url else ""
+
+        if sys_cfg.get("is_configured") and admin_email and "@" in admin_email:
+            try:
+                html_body = mailer.generate_registration_pending_admin_html(
+                    applicant_name=new_u["nombre"],
+                    applicant_email=new_u["email"],
+                    company_name=new_u.get("empresa_solicitada") or "Sin especificar",
+                    requested_at=new_u.get("created_at") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    admin_panel_url=admin_panel_url
+                )
+                text_body = (
+                    f"Nueva solicitud de registro verificada en ACCESS.\n"
+                    f"Nombre: {new_u['nombre']}\n"
+                    f"Correo: {new_u['email']}\n"
+                    f"Empresa: {new_u.get('empresa_solicitada') or 'Sin especificar'}\n"
+                    f"Ingresa a {admin_panel_url} para aprobar o rechazar el acceso."
+                )
+                mail_res = await asyncio.to_thread(
+                    mailer.send_email_message,
+                    to_email=admin_email,
+                    subject=f"ACCESS — Nueva solicitud de registro: {new_u['nombre']}",
+                    html_content=html_body,
+                    text_content=text_body,
+                    config_override=sys_cfg
+                )
+                admin_notified = bool(mail_res.get("ok"))
+            except Exception:
+                admin_notified = False
+
+    return {
+        "status": "success",
+        "email": new_u["email"],
+        "admin_notified": admin_notified,
+        "message": "Correo verificado correctamente. Tu solicitud quedó pendiente de aprobación por el administrador."
+    }
+
+
+@app.post("/api/auth/forgot-password/request")
+async def auth_forgot_password_request(payload: Dict[str, Any] = Body(...)):
+    identifier = str(payload.get("identifier") or payload.get("email") or payload.get("username") or "").strip()
+    sys_cfg = db.get_system_email_config(mask_password=False)
+    if not sys_cfg.get("is_configured"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El servicio de correo del sistema aún no está configurado. Contacta al administrador."
+        )
+
+    res = db.create_password_reset_code(identifier, expires_minutes=10, cooldown_seconds=60)
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=res.get("status_code", status.HTTP_400_BAD_REQUEST),
+            detail=res.get("error", "No se pudo generar el código de verificación.")
+        )
+
+    html_body = mailer.generate_password_reset_code_html(
+        user_name=res["nombre"],
+        user_email=res["email"],
+        code=res["code"],
+        expires_minutes=res["expires_minutes"]
+    )
+    text_body = (
+        f"Hola {res['nombre']},\n\n"
+        f"Tu código de verificación de 6 dígitos para restablecer tu contraseña en ACCESS es: {res['code']}\n"
+        f"Este código expira en {res['expires_minutes']} minutos."
+    )
+    mail_res = await asyncio.to_thread(
+        mailer.send_email_message,
+        to_email=res["email"],
+        subject="ACCESS — Código de verificación para restablecer contraseña",
+        html_content=html_body,
+        text_content=text_body,
+        config_override=sys_cfg
+    )
+    if not mail_res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="No se pudo enviar el correo de verificación. Verifica la configuración SMTP o intenta más tarde."
+        )
+
+    return {
+        "status": "success",
+        "masked_email": res["masked_email"],
+        "expires_in_minutes": res["expires_minutes"],
+        "message": "Código de verificación enviado a tu correo."
+    }
+
+
+@app.post("/api/auth/forgot-password/verify")
+async def auth_forgot_password_verify(payload: Dict[str, Any] = Body(...)):
+    identifier = str(payload.get("identifier") or payload.get("email") or payload.get("username") or "").strip()
+    code = str(payload.get("code") or "").strip()
+    res = db.verify_password_reset_code(identifier, code, consume=False)
+    if not res.get("ok"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error", "Código inválido."))
+    return {"status": "success", "valid": True}
+
+
+@app.post("/api/auth/forgot-password/reset")
+async def auth_forgot_password_reset(payload: Dict[str, Any] = Body(...)):
+    identifier = str(payload.get("identifier") or payload.get("email") or payload.get("username") or "").strip()
+    code = str(payload.get("code") or "").strip()
+    new_password = str(payload.get("new_password") or payload.get("password") or "")
+    res = db.reset_password_with_code(identifier, code, new_password)
+    if not res.get("ok"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error", "No se pudo actualizar la contraseña."))
+    return {
+        "status": "success",
+        "email": res["email"],
+        "message": "Contraseña actualizada correctamente. Ya puedes iniciar sesión."
+    }
 
 
 @app.post("/api/auth/logout")
@@ -282,6 +536,7 @@ async def api_admin_list_users(admin_user: Dict[str, Any] = Depends(require_saas
     activas = sum(1 for u in users if u["subscription"].get("is_active"))
     vencidas = sum(1 for u in users if u["subscription"].get("estado") == "VENCIDA")
     suspendidas = sum(1 for u in users if u["subscription"].get("estado") == "SUSPENDIDA")
+    pendientes_aprobacion = sum(1 for u in users if u.get("estado_aprobacion") == "PENDIENTE")
     total_relojes_contratados = sum(u["subscription"].get("max_relojes", 0) for u in users)
     total_relojes_activos = sum(u.get("relojes_vinculados_count", 0) for u in users)
     return {
@@ -291,6 +546,7 @@ async def api_admin_list_users(admin_user: Dict[str, Any] = Depends(require_saas
             "suscripciones_activas": activas,
             "suscripciones_vencidas": vencidas,
             "suscripciones_suspendidas": suspendidas,
+            "pendientes_aprobacion": pendientes_aprobacion,
             "total_relojes_contratados": total_relojes_contratados,
             "total_relojes_activos": total_relojes_activos
         },
@@ -307,6 +563,239 @@ async def api_admin_create_user(
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Error al crear usuario RH."))
     return {"status": "success", "user_id": res["user_id"], "message": "Cuenta de usuario RH y suscripción creadas correctamente."}
+
+
+@app.post("/api/admin/users/{target_user_id}/approve")
+async def api_admin_approve_user(
+    request: Request,
+    target_user_id: int,
+    payload: Dict[str, Any] = Body(default={}),
+    admin_user: Dict[str, Any] = Depends(require_saas_admin)
+):
+    res = db.admin_approve_user(target_user_id, payload or {})
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", "Usuario RH no encontrado."))
+
+    u = res["user"]
+    email_sent = False
+    sys_cfg = db.get_system_email_config(mask_password=False)
+    if sys_cfg.get("is_configured") and u.get("email") and "@" in u["email"]:
+        try:
+            base_url = config.PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
+            login_url = f"{base_url}/login" if base_url else ""
+            html_body = mailer.generate_account_approved_html(
+                user_name=u["nombre"],
+                user_email=u["email"],
+                plan=u["plan"],
+                fecha_vencimiento=u["fecha_vencimiento"],
+                login_url=login_url
+            )
+            text_body = (
+                f"Hola {u['nombre']},\n\n"
+                f"Tu cuenta en ACCESS ha sido aprobada por el administrador.\n"
+                f"Ya puedes iniciar sesión con tu correo ({u['email']}) en {login_url or 'ACCESS'}."
+            )
+            mail_res = await asyncio.to_thread(
+                mailer.send_email_message,
+                to_email=u["email"],
+                subject="ACCESS — Tu cuenta ha sido aprobada",
+                html_content=html_body,
+                text_content=text_body,
+                config_override=sys_cfg
+            )
+            email_sent = bool(mail_res.get("ok"))
+        except Exception:
+            email_sent = False
+
+    return {
+        "status": "success",
+        "message": f"Cuenta de {u['nombre']} aprobada y activada correctamente.",
+        "email_sent": email_sent
+    }
+
+
+@app.post("/api/admin/users/{target_user_id}/reject")
+async def api_admin_reject_user(
+    target_user_id: int,
+    payload: Dict[str, Any] = Body(default={}),
+    admin_user: Dict[str, Any] = Depends(require_saas_admin)
+):
+    motivo = str((payload or {}).get("motivo") or "").strip()
+    res = db.admin_reject_user(target_user_id, motivo)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", "Usuario RH no encontrado."))
+    return {"status": "success", "message": "Solicitud de registro rechazada."}
+
+
+@app.get("/api/admin/email/config")
+async def api_admin_get_email_config(admin_user: Dict[str, Any] = Depends(require_saas_admin)):
+    return {
+        "status": "success",
+        "config": db.get_system_email_config(mask_password=True),
+        "admin_notification_email": db.get_admin_notification_email()
+    }
+
+
+@app.post("/api/admin/email/config")
+async def api_admin_update_email_config(
+    payload: Dict[str, Any] = Body(...),
+    admin_user: Dict[str, Any] = Depends(require_saas_admin)
+):
+    updated = db.update_email_config(payload, user_id=None)
+    return {
+        "status": "success",
+        "config": updated,
+        "admin_notification_email": db.get_admin_notification_email(),
+        "message": "Configuración de correo del sistema guardada correctamente."
+    }
+
+
+@app.post("/api/admin/email/test")
+async def api_admin_test_email(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    admin_user: Dict[str, Any] = Depends(require_saas_admin)
+):
+    cfg = db.get_system_email_config(mask_password=False)
+    cfg_override = dict(cfg)
+    for k, v in (payload or {}).items():
+        if k in ("to_email", "template_type"):
+            continue
+        if k == "smtp_password" and v == "••••••••":
+            continue
+        if v is not None:
+            cfg_override[k] = v
+
+    test_to = (
+        (payload or {}).get("to_email")
+        or cfg_override.get("destinatario_default")
+        or cfg_override.get("smtp_user")
+        or db.get_admin_notification_email()
+    ).strip()
+    if not test_to or "@" not in test_to:
+        raise HTTPException(status_code=400, detail="Debes indicar un correo destinatario válido para la prueba.")
+
+    template_type = str((payload or {}).get("template_type") or "test").strip().lower()
+    now_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    base_url = config.PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
+    sender_email = (cfg_override.get("remitente_email") or cfg_override.get("smtp_user") or "").strip()
+
+    if template_type == "verify":
+        subject = "ACCESS — [Prueba] Verificación de correo (6 dígitos)"
+        html_test = mailer.generate_registration_verification_code_html(
+            user_name="Laura Méndez (Muestra)",
+            user_email=test_to,
+            code="482913",
+            expires_minutes=10
+        )
+        text_test = f"Prueba de plantilla: Verificación de correo ({now_str}). Código muestra: 482913"
+    elif template_type == "reset":
+        subject = "ACCESS — [Prueba] Recuperación de contraseña (6 dígitos)"
+        html_test = mailer.generate_password_reset_code_html(
+            user_name="Laura Méndez (Muestra)",
+            user_email=test_to,
+            code="048213",
+            expires_minutes=10
+        )
+        text_test = f"Prueba de plantilla: Recuperación de contraseña ({now_str}). Código muestra: 048213"
+    elif template_type == "pending_admin":
+        subject = "ACCESS — [Prueba] Nueva solicitud de registro"
+        html_test = mailer.generate_registration_pending_admin_html(
+            applicant_name="Laura Méndez (Muestra)",
+            applicant_email="laura.mendez@empresa.com",
+            company_name="Industrias Quodo S.A.",
+            requested_at=now_str,
+            admin_panel_url=f"{base_url}/dashboard" if base_url else ""
+        )
+        text_test = f"Prueba de plantilla: Nueva solicitud pendiente ({now_str})."
+    elif template_type == "approved":
+        subject = "ACCESS — [Prueba] Cuenta aprobada"
+        vence = (datetime.date.today() + datetime.timedelta(days=30)).strftime("%Y-%m-%d")
+        html_test = mailer.generate_account_approved_html(
+            user_name="Laura Méndez (Muestra)",
+            user_email=test_to,
+            plan="MENSUAL",
+            fecha_vencimiento=vence,
+            login_url=f"{base_url}/login" if base_url else ""
+        )
+        text_test = f"Prueba de plantilla: Cuenta aprobada ({now_str})."
+    elif template_type == "report":
+        subject = "ACCESS — [Prueba] Reporte de Asistencia"
+        html_test = mailer.generate_report_html(
+            report_title="Bitácora de Asistencia (Muestra)",
+            filters_desc="Últimos 7 días • Sucursal Matriz",
+            summary_kpis=[
+                {"label": "Checadas", "value": "148"},
+                {"label": "Presentes", "value": "24"},
+                {"label": "Retardos", "value": "2"},
+                {"label": "Relojes", "value": "2/2"}
+            ],
+            headers=["Colaborador", "Área", "Hora", "Estatus"],
+            rows=[
+                ["Laura Méndez", "Operaciones", "08:01", "ASISTENCIA PUNTUAL"],
+                ["Carlos Ruiz", "Logística", "08:19", "RETARDO (19m)"]
+            ],
+            notes="Correo de prueba generado desde la Consola Admin."
+        )
+        text_test = f"Prueba de plantilla: Reporte de Asistencia ({now_str})."
+    elif template_type == "dashboard_summary":
+        subject = "ACCESS — [Prueba] Resumen de Inicio"
+        html_test = mailer.generate_dashboard_summary_email_html(
+            company_name="Empresa Muestra S.A.",
+            branch_scope_label="Todas las sucursales",
+            period_label="7 días",
+            date_range_label="20/11/2026 - 27/11/2026",
+            kpis={
+                "valid_checkins": 148,
+                "total_checkins": 152,
+                "present_employees": 24,
+                "total_employees": 26,
+                "coverage_pct": 92,
+                "total_retardos": 2,
+                "total_incompletos": 1,
+                "total_faltas": 1,
+                "total_horas": 192,
+                "relojes_online": 2,
+                "relojes_total": 2
+            },
+            by_branch=[
+                {"nombre": "Matriz", "valid_checkins": 96, "employees_count": 16, "devices_online": 1, "devices_total": 1},
+                {"nombre": "Norte", "valid_checkins": 52, "employees_count": 10, "devices_online": 1, "devices_total": 1}
+            ],
+            daily_series=[
+                {"day": "Lun 23", "count": 48},
+                {"day": "Mar 24", "count": 51},
+                {"day": "Mié 25", "count": 49}
+            ],
+            employee_rows=[
+                {"nombre": "Laura Méndez", "codigo_empleado": "001", "area_nombre": "Operaciones", "dias_asistidos": 3, "horas_trabajadas": 24, "retardos": 0, "estatus": "PUNTUAL"},
+                {"nombre": "Carlos Ruiz", "codigo_empleado": "002", "area_nombre": "Logística", "dias_asistidos": 3, "horas_trabajadas": 23.5, "retardos": 1, "estatus": "RETARDO"}
+            ],
+            notes="Resumen automático de muestra.",
+            has_csv_attachment=False
+        )
+        text_test = f"Prueba de plantilla: Resumen de Inicio ({now_str})."
+    else:
+        subject = "ACCESS — Prueba de Correo del Sistema"
+        html_test = mailer.generate_test_email_html(
+            smtp_host=(cfg_override.get("smtp_host") or "").strip(),
+            sender_email=sender_email,
+            recipient_email=test_to,
+            now_str=now_str
+        )
+        text_test = f"Prueba exitosa de correo del sistema ACCESS ({now_str})."
+
+    res = await asyncio.to_thread(
+        mailer.send_email_message,
+        to_email=test_to,
+        subject=subject,
+        html_content=html_test,
+        text_content=text_test,
+        config_override=cfg_override
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Error al conectar con el servidor SMTP."))
+    return {"status": "success", "message": res.get("message")}
 
 
 @app.put("/api/admin/users/{target_user_id}/subscription")
@@ -547,6 +1036,7 @@ async def receive_hikvision_webhook(request: Request, webhook_token: Optional[st
         raw_body = await request.body()
         event_str = raw_body.decode("utf-8", errors="ignore")
 
+    photo_filename = ""
     if photo_bytes:
         photo_filename = f"capture_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{os.urandom(2).hex()}.jpg"
         (CAPTURES_DIR / photo_filename).write_bytes(photo_bytes)
@@ -589,7 +1079,8 @@ async def receive_hikvision_webhook(request: Request, webhook_token: Optional[st
         reloj_nombre=clock["nombre"],
         empresa_id=clock["empresa_id"],
         sucursal_id=clock["sucursal_id"],
-        reloj_id=clock["id"]
+        reloj_id=clock["id"],
+        foto_captura=photo_filename
     )
 
     return JSONResponse(status_code=status.HTTP_200_OK, content={"status": "success", "inserted": result.get("inserted", False)})
@@ -748,7 +1239,11 @@ async def api_simulate_clock_push(
 # DASHBOARD, CHECADAS, RELOJES, EMPLEADOS Y ÁREAS (SCOPED POR EMPRESA Y SUCURSAL)
 # ==========================================
 
-def _enrich_reloj(r: Any, request: Optional[Request] = None) -> Dict[str, Any]:
+def _enrich_reloj(
+    r: Any,
+    request: Optional[Request] = None,
+    branches_map: Optional[Dict[int, str]] = None
+) -> Dict[str, Any]:
     d = dict(r)
     base_srv = get_server_base_url(request)
     marca = (d.get("marca") or "HIKVISION").strip().upper()
@@ -762,7 +1257,9 @@ def _enrich_reloj(r: Any, request: Optional[Request] = None) -> Dict[str, Any]:
     else:
         d["webhook_path"] = f"/api/v1/webhooks/hikvision/{token}"
         d["webhook_url"] = f"{base_srv}/api/v1/webhooks/hikvision/{token}"
-    d["ultimo_contacto"] = d.get("ultima_sincronizacion") or "Reciente"
+    d["ultimo_contacto"] = d.get("ultima_sincronizacion") or "Sin actualizaciones"
+    if branches_map is not None:
+        d["sucursal_nombre"] = branches_map.get(int(d.get("sucursal_id") or 0), "")
     return d
 
 
@@ -793,6 +1290,14 @@ def _enrich_empleado(
         d["horario_detalle"] = sched["resumen_detalle"]
         d["horario_es_mixto"] = sched["es_mixto"]
         d["horario_tolerancia_min"] = sched["tolerancia_min"]
+        d["comida_activa"] = bool(sched.get("comida_activa"))
+        d["comida_modo"] = sched.get("comida_modo", "duracion")
+        d["comida_inicio"] = sched.get("comida_inicio", "14:00")
+        d["comida_fin"] = sched.get("comida_fin", "15:00")
+        d["comida_duracion_min"] = int(sched.get("comida_duracion_min") or 60)
+        d["comida_tolerancia_min"] = int(sched.get("comida_tolerancia_min") if sched.get("comida_tolerancia_min") is not None else 10)
+        d["comida_resumen"] = sched.get("comida_resumen", "")
+        d["turno"] = db.clean_turno_label(d.get("turno"), sched)
         d["horario_bloques"] = [
             {
                 "dia_semana": b["dia_semana"],
@@ -837,6 +1342,13 @@ def _enrich_area(
         d["horario_es_mixto"] = sched["es_mixto"]
         d["horario_bloques"] = sched["bloques"]
         d["horas_semanales"] = sched["horas_semanales"]
+        d["comida_activa"] = bool(sched.get("comida_activa"))
+        d["comida_modo"] = sched.get("comida_modo", "duracion")
+        d["comida_inicio"] = sched.get("comida_inicio", "14:00")
+        d["comida_fin"] = sched.get("comida_fin", "15:00")
+        d["comida_duracion_min"] = int(sched.get("comida_duracion_min") or 60)
+        d["comida_tolerancia_min"] = int(sched.get("comida_tolerancia_min") if sched.get("comida_tolerancia_min") is not None else 10)
+        d["comida_resumen"] = sched.get("comida_resumen", "")
     else:
         horario = d.get("horario") or "08:00 - 17:00"
         parts = [p.strip() for p in horario.split("-")]
@@ -850,6 +1362,13 @@ def _enrich_area(
         d["horario_es_mixto"] = False
         d["horario_bloques"] = []
         d["horas_semanales"] = 0.0
+        d["comida_activa"] = False
+        d["comida_modo"] = "duracion"
+        d["comida_inicio"] = "14:00"
+        d["comida_fin"] = "15:00"
+        d["comida_duracion_min"] = 60
+        d["comida_tolerancia_min"] = 10
+        d["comida_resumen"] = ""
 
     d["prefijo_id"] = (d.get("prefijo_id") or "").strip()
     d["reloj_asignado"] = d.get("ubicacion") or "Sucursal Activa"
@@ -867,13 +1386,19 @@ async def api_dashboard_overview(
     request: Request,
     empresa_id: Optional[int] = None,
     sucursal_id: Optional[int] = None,
+    period: str = "14d",
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
-    is_all_branches = (sucursal_id == 0)
+    companies = db.get_user_companies(user["id"])
+    target_comp = (
+        next((c for c in companies if c["id"] == int(empresa_id)), None)
+        if empresa_id else None
+    ) or (companies[0] if companies else None)
+    has_multi_branches = bool(target_comp and len(target_comp.get("sucursales", [])) > 1)
+    is_all_branches = (sucursal_id == 0) or (sucursal_id is None and has_multi_branches)
     emp_id, suc_id = db.resolve_user_scope(
         user["id"], empresa_id, sucursal_id, allow_all_branches=is_all_branches
     )
-    companies = db.get_user_companies(user["id"])
 
     user_sub = db.get_user_subscription(user["id"])
     user_settings = db.get_all_settings(user["id"])
@@ -885,6 +1410,7 @@ async def api_dashboard_overview(
             "active_empresa_id": None,
             "active_sucursal_id": None,
             "summary": {},
+            "period_stats": {},
             "settings": user_settings,
             "subscription": user_sub,
             "recent_records": [],
@@ -902,7 +1428,7 @@ async def api_dashboard_overview(
         }
 
     summary = db.get_dashboard_summary(empresa_id=emp_id, sucursal_id=suc_id)
-    records = db.list_checadas(limit=100, empresa_id=emp_id, sucursal_id=suc_id)
+    records = db.list_checadas(limit=200 if is_all_branches else 100, empresa_id=emp_id, sucursal_id=suc_id)
 
     conn = db.get_conn()
     branch_rows = conn.execute("SELECT id, nombre FROM sucursales WHERE empresa_id = ?", (emp_id,)).fetchall()
@@ -918,25 +1444,32 @@ async def api_dashboard_overview(
 
     default_tol = int(user_settings.get("tolerancia_minutos") or 10)
     resolver = db.build_schedule_resolver(conn, emp_id, suc_id, default_tol=default_tol)
+    period_stats = db.get_dashboard_period_stats(empresa_id=emp_id, sucursal_id=suc_id, period=period, conn=conn)
     horarios = db.get_schedules_for_branch(emp_id, suc_id, include_custom=False, conn=conn)
-    relojes = [_enrich_reloj(r, request) for r in conn.execute(f"SELECT * FROM relojes WHERE {w_sql} ORDER BY id ASC", p_tup).fetchall()]
+    relojes = [_enrich_reloj(r, request, branches_map) for r in conn.execute(f"SELECT * FROM relojes WHERE {w_sql} ORDER BY id ASC", p_tup).fetchall()]
     areas = [_enrich_area(r, conn, resolver, branches_map) for r in conn.execute(f"SELECT * FROM areas WHERE {w_sql} ORDER BY id ASC", p_tup).fetchall()]
-    empleados = [_enrich_empleado(r, resolver, branches_map) for r in conn.execute(f"SELECT * FROM empleados WHERE {w_sql} ORDER BY id ASC", p_tup).fetchall()]
+    empleados = sorted(
+        [_enrich_empleado(r, resolver, branches_map) for r in conn.execute(f"SELECT * FROM empleados WHERE {w_sql}", p_tup).fetchall()],
+        key=lambda e: db._natural_code_sort_key(e.get("codigo_empleado"))
+    )
 
     # Catálogos completos a nivel empresa para gestión cross-sucursal
     company_schedules = db.get_schedules_for_branch(emp_id, None, include_custom=False, conn=conn)
     company_devices = [
-        {**_enrich_reloj(r, request), "sucursal_nombre": branches_map.get(int(r["sucursal_id"] or 0), "")}
+        _enrich_reloj(r, request, branches_map)
         for r in conn.execute("SELECT * FROM relojes WHERE empresa_id = ? ORDER BY id ASC", (emp_id,)).fetchall()
     ]
     company_areas = [
         _enrich_area(r, conn, resolver, branches_map)
         for r in conn.execute("SELECT * FROM areas WHERE empresa_id = ? ORDER BY id ASC", (emp_id,)).fetchall()
     ]
-    company_employees = [
-        _enrich_empleado(r, resolver, branches_map)
-        for r in conn.execute("SELECT * FROM empleados WHERE empresa_id = ? ORDER BY id ASC", (emp_id,)).fetchall()
-    ]
+    company_employees = sorted(
+        [
+            _enrich_empleado(r, resolver, branches_map)
+            for r in conn.execute("SELECT * FROM empleados WHERE empresa_id = ?", (emp_id,)).fetchall()
+        ],
+        key=lambda e: db._natural_code_sort_key(e.get("codigo_empleado"))
+    )
     conn.close()
 
     return {
@@ -945,6 +1478,7 @@ async def api_dashboard_overview(
         "active_empresa_id": emp_id,
         "active_sucursal_id": 0 if is_all_branches else suc_id,
         "summary": summary,
+        "period_stats": period_stats,
         "settings": user_settings,
         "subscription": user_sub,
         "recent_records": records,
@@ -970,7 +1504,9 @@ async def api_list_records(
     sucursal_id: Optional[int] = None,
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
-    emp_id, suc_id = db.resolve_user_scope(user["id"], empresa_id, sucursal_id)
+    emp_id, suc_id = db.resolve_user_scope(
+        user["id"], empresa_id, sucursal_id, allow_all_branches=(sucursal_id == 0)
+    )
     records = db.list_checadas(limit=limit, empresa_id=emp_id, sucursal_id=suc_id)
     summary = db.get_dashboard_summary(empresa_id=emp_id, sucursal_id=suc_id)
     return {
@@ -1027,14 +1563,18 @@ async def api_get_devices(
     sucursal_id: Optional[int] = None,
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
-    emp_id, suc_id = db.resolve_user_scope(user["id"], empresa_id, sucursal_id)
+    emp_id, suc_id = db.resolve_user_scope(
+        user["id"], empresa_id, sucursal_id, allow_all_branches=(sucursal_id == 0)
+    )
     conn = db.get_conn()
+    branch_rows = conn.execute("SELECT id, nombre FROM sucursales WHERE empresa_id = ?", (emp_id,)).fetchall()
+    branches_map = {int(b["id"]): b["nombre"] for b in branch_rows}
     conds = ["empresa_id = ?"]
     params = [emp_id]
     if suc_id:
         conds.append("sucursal_id = ?")
         params.append(suc_id)
-    rows = [_enrich_reloj(r, request) for r in conn.execute(f"SELECT * FROM relojes WHERE {' AND '.join(conds)} ORDER BY id ASC", tuple(params)).fetchall()]
+    rows = [_enrich_reloj(r, request, branches_map) for r in conn.execute(f"SELECT * FROM relojes WHERE {' AND '.join(conds)} ORDER BY id ASC", tuple(params)).fetchall()]
     conn.close()
     return {"status": "success", "devices": rows}
 
@@ -1179,10 +1719,13 @@ async def api_get_employees(
         params.append(suc_id)
     default_tol = int(db.get_setting("tolerancia_minutos", 10, user_id=user["id"]) or 10)
     resolver = db.build_schedule_resolver(conn, emp_id, suc_id, default_tol=default_tol)
-    rows = [
-        _enrich_empleado(r, resolver, branches_map)
-        for r in conn.execute(f"SELECT * FROM empleados WHERE {' AND '.join(conds)} ORDER BY id ASC", tuple(params)).fetchall()
-    ]
+    rows = sorted(
+        [
+            _enrich_empleado(r, resolver, branches_map)
+            for r in conn.execute(f"SELECT * FROM empleados WHERE {' AND '.join(conds)}", tuple(params)).fetchall()
+        ],
+        key=lambda e: db._natural_code_sort_key(e.get("codigo_empleado"))
+    )
     conn.close()
     return {"status": "success", "employees": rows}
 
@@ -1245,7 +1788,9 @@ async def api_create_or_update_employee(
                     (emp_id, area_nombre)
                 ).fetchone()
             if area_row:
-                turno_override = f"{(area_row['turno'] or 'Área').strip()} ({area_row['horario'] or 'Horario área'})"
+                area_hid = area_row["horario_id"] if "horario_id" in area_row.keys() else None
+                area_sched = db.get_schedule_by_id(int(area_hid), emp_id, conn=conn) if area_hid else None
+                turno_override = (area_sched["nombre"] if area_sched else db.clean_turno_label(area_row["turno"])) or "Matutino"
         elif horario_mode == "plantilla":
             req_hid = payload.get("horario_id")
             if req_hid in (None, "", "null"):
@@ -1258,7 +1803,7 @@ async def api_create_or_update_employee(
             if not tpl:
                 raise HTTPException(status_code=400, detail="La plantilla de horario seleccionada no existe en esta empresa.")
             new_horario_id = int(tpl["id"])
-            turno_override = f"{tpl['nombre']} ({tpl['resumen_corto']})"
+            turno_override = tpl["nombre"]
         elif horario_mode == "personalizado":
             raw_blocks = payload.get("horario_bloques") or []
             tol_in = payload.get("horario_tolerancia_min", 10)
@@ -1289,7 +1834,13 @@ async def api_create_or_update_employee(
                     "descripcion": f"Horario individual de #{emp_no}",
                     "tolerancia_min": tol_in,
                     "es_plantilla": 0,
-                    "bloques": raw_blocks
+                    "bloques": raw_blocks,
+                    "comida_activa": payload.get("comida_activa", False),
+                    "comida_modo": payload.get("comida_modo", "duracion"),
+                    "comida_inicio": payload.get("comida_inicio", "14:00"),
+                    "comida_fin": payload.get("comida_fin", "15:00"),
+                    "comida_duracion_min": payload.get("comida_duracion_min", 60),
+                    "comida_tolerancia_min": payload.get("comida_tolerancia_min", 10)
                 },
                 conn=conn
             )
@@ -1297,14 +1848,14 @@ async def api_create_or_update_employee(
                 conn._conn.rollback()
                 raise HTTPException(status_code=400, detail=save_res.get("error", "Horario personalizado inválido."))
             new_horario_id = int(save_res["id"])
-            turno_override = f"Personalizado ({save_res['schedule']['resumen_corto']})"
+            turno_override = "Personalizado"
 
-        turno = (
+        turno = db.clean_turno_label(
             turno_override
             or payload.get("turno")
             or (existing["turno"] if existing else None)
-            or "Matutino (08:00 - 17:00)"
-        ).strip()
+            or "Matutino"
+        )
 
         if existing:
             cur.execute("""
@@ -1370,15 +1921,17 @@ async def api_employees_template_csv(
     if suc_id:
         conds.append("sucursal_id = ?")
         params.append(suc_id)
-    rows = conn.execute(
-        f"""
-        SELECT sucursal_id, codigo_empleado, nombre, codigo_contpaqi, area_nombre, puesto, turno, horario_id
-        FROM empleados
-        WHERE {' AND '.join(conds)}
-        ORDER BY id ASC
-        """,
-        tuple(params)
-    ).fetchall()
+    rows = sorted(
+        conn.execute(
+            f"""
+            SELECT sucursal_id, codigo_empleado, nombre, codigo_contpaqi, area_nombre, puesto, turno, horario_id
+            FROM empleados
+            WHERE {' AND '.join(conds)}
+            """,
+            tuple(params)
+        ).fetchall(),
+        key=lambda r: db._natural_code_sort_key(r["codigo_empleado"])
+    )
     tpl_rows = conn.execute(
         "SELECT id, nombre FROM horarios WHERE empresa_id = ? AND COALESCE(es_plantilla, 1) = 1",
         (emp_id,)
@@ -1567,7 +2120,9 @@ async def api_get_schedules(
     include_custom: bool = False,
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
-    emp_id, suc_id = db.resolve_user_scope(user["id"], empresa_id, sucursal_id)
+    emp_id, suc_id = db.resolve_user_scope(
+        user["id"], empresa_id, sucursal_id, allow_all_branches=(sucursal_id == 0)
+    )
     if not emp_id:
         return {"status": "success", "schedules": []}
     schedules = db.get_schedules_for_branch(emp_id, suc_id, include_custom=include_custom)
@@ -1593,6 +2148,31 @@ async def api_save_schedule(
         "status": "success",
         "schedule": res["schedule"],
         "message": f"Horario '{res['schedule']['nombre']}' guardado correctamente."
+    }
+
+
+@app.post("/api/schedules/{schedule_id}/set-default")
+async def api_set_default_schedule(
+    schedule_id: int,
+    user: Dict[str, Any] = Depends(require_rh_active)
+):
+    conn = db.get_conn()
+    row = conn.execute("SELECT empresa_id FROM horarios WHERE id = ?", (schedule_id,)).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Horario no encontrado.")
+    if not db.user_has_company_access(user["id"], row["empresa_id"]):
+        raise HTTPException(status_code=403, detail="Sin permiso para modificar este horario.")
+
+    res = db.set_default_schedule(schedule_id, row["empresa_id"])
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "No se pudo establecer como predeterminado."))
+    sched = res["schedule"]
+    return {
+        "ok": True,
+        "status": "success",
+        "schedule": sched,
+        "message": f"'{sched['nombre']}' ahora es el horario predeterminado de la sucursal."
     }
 
 
@@ -1629,8 +2209,12 @@ async def api_get_areas(
     sucursal_id: Optional[int] = None,
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
-    emp_id, suc_id = db.resolve_user_scope(user["id"], empresa_id, sucursal_id)
+    emp_id, suc_id = db.resolve_user_scope(
+        user["id"], empresa_id, sucursal_id, allow_all_branches=(sucursal_id == 0)
+    )
     conn = db.get_conn()
+    branch_rows = conn.execute("SELECT id, nombre FROM sucursales WHERE empresa_id = ?", (emp_id,)).fetchall()
+    branches_map = {int(b["id"]): b["nombre"] for b in branch_rows}
     conds = ["empresa_id = ?"]
     params = [emp_id]
     if suc_id:
@@ -1638,7 +2222,7 @@ async def api_get_areas(
         params.append(suc_id)
     default_tol = int(db.get_setting("tolerancia_minutos", 10, user_id=user["id"]) or 10)
     resolver = db.build_schedule_resolver(conn, emp_id, suc_id, default_tol=default_tol)
-    areas = [_enrich_area(r, conn, resolver) for r in conn.execute(f"SELECT * FROM areas WHERE {' AND '.join(conds)} ORDER BY id ASC", tuple(params)).fetchall()]
+    areas = [_enrich_area(r, conn, resolver, branches_map) for r in conn.execute(f"SELECT * FROM areas WHERE {' AND '.join(conds)} ORDER BY id ASC", tuple(params)).fetchall()]
     conn.close()
     return {"status": "success", "areas": areas}
 
@@ -1951,7 +2535,7 @@ async def api_query_report(
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
     emp_id, suc_id = db.resolve_user_scope(
-        user["id"], empresa_id, sucursal_id, allow_all_branches=(sucursal_id == 0)
+        user["id"], empresa_id, sucursal_id, allow_all_branches=(sucursal_id is None or sucursal_id == 0)
     )
     dataset = db.get_report_dataset(
         report_type=type,
@@ -1983,7 +2567,7 @@ async def api_export_contpaqi(
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
     emp_id, suc_id = db.resolve_user_scope(
-        user["id"], empresa_id, sucursal_id, allow_all_branches=(sucursal_id == 0)
+        user["id"], empresa_id, sucursal_id, allow_all_branches=(sucursal_id is None or sucursal_id == 0)
     )
     txt_content = db.generate_contpaqi_txt(
         empresa_id=emp_id,
@@ -2038,7 +2622,7 @@ async def api_send_report_email(
         user["id"],
         payload.get("empresa_id"),
         parsed_suc_id,
-        allow_all_branches=(parsed_suc_id == 0)
+        allow_all_branches=(parsed_suc_id is None or parsed_suc_id == 0)
     )
 
     cfg = db.get_email_config(mask_password=False, user_id=user["id"])
@@ -2099,7 +2683,7 @@ async def api_send_report_email(
             table_rows.append([
                 r.get("nombre", ""), r.get("ip", ""), r.get("modelo", ""), r.get("ubicacion", ""),
                 str(r.get("total_eventos_periodo", 0)), str(r.get("validas", 0)), str(r.get("rebotes", 0)),
-                str(r.get("usuarios_distintos", 0)), r.get("ultima_actividad", ""), r.get("estado", "ONLINE")
+                str(r.get("usuarios_distintos", 0)), r.get("ultimo_envio") or r.get("ultima_actividad") or "Sin envíos"
             ])
     else:
         for r in raw_data:
@@ -2143,6 +2727,206 @@ async def api_send_report_email(
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Error al enviar el reporte por correo."))
     return {"status": "success", "message": f"Reporte enviado con éxito a {to_email}."}
+
+
+def _resolve_dashboard_period_meta(period: str) -> Dict[str, Any]:
+    """Mapea la clave de periodo del Dashboard Inicio a etiquetas, fechas y días de serie."""
+    today = datetime.date.today()
+    today_str = today.strftime("%Y-%m-%d")
+    p = (period or "14d").strip().lower()
+    if p not in ("hoy", "7d", "14d", "30d", "mes", "all"):
+        p = "14d"
+
+    labels = {
+        "hoy": "Hoy",
+        "7d": "Últimos 7 días",
+        "14d": "Últimos 14 días",
+        "30d": "Últimos 30 días",
+        "mes": "Este mes",
+        "all": "Todo el historial"
+    }
+    start_date = db._resolve_period_cutoff(p, today=today)
+    end_date = today_str if start_date else None
+
+    if p == "hoy":
+        date_range_label = today_str
+        chart_days = 1
+    elif start_date:
+        date_range_label = f"{start_date} al {end_date}"
+        chart_days = 7 if p == "7d" else 14
+    else:
+        date_range_label = "Histórico completo"
+        chart_days = 14
+
+    return {
+        "period_key": p,
+        "label": labels[p],
+        "start_date": start_date,
+        "end_date": end_date,
+        "date_range_label": date_range_label,
+        "chart_days": chart_days
+    }
+
+
+@app.post("/api/dashboard/send-period-report")
+async def api_send_dashboard_period_report(
+    payload: Dict[str, Any] = Body(default={}),
+    user: Dict[str, Any] = Depends(require_rh_active)
+):
+    period = str(payload.get("period") or "14d").strip().lower()
+    to_email = (payload.get("to_email") or "").strip()
+    subject = (payload.get("subject") or "").strip()
+    notes = (payload.get("notes") or "").strip()
+    attach_csv = bool(payload.get("attach_csv", True))
+
+    companies = db.get_user_companies(user["id"])
+    req_emp_id = payload.get("empresa_id")
+    target_comp = (
+        next((c for c in companies if c["id"] == int(req_emp_id)), None)
+        if req_emp_id not in (None, "", "null") else None
+    ) or (companies[0] if companies else None)
+
+    req_suc_id = payload.get("sucursal_id")
+    parsed_suc_id = int(req_suc_id) if req_suc_id not in (None, "", "null") else None
+    has_multi_branches = bool(target_comp and len(target_comp.get("sucursales", [])) > 1)
+    is_all_branches = (parsed_suc_id == 0) or (parsed_suc_id is None and has_multi_branches)
+
+    emp_id, suc_id = db.resolve_user_scope(
+        user["id"],
+        req_emp_id,
+        parsed_suc_id,
+        allow_all_branches=is_all_branches
+    )
+    if not emp_id or not target_comp:
+        raise HTTPException(status_code=400, detail="No hay una empresa activa para generar el reporte.")
+
+    cfg = db.get_email_config(mask_password=False, user_id=user["id"])
+    if not to_email:
+        to_email = (cfg.get("destinatario_default") or "").strip()
+    if not to_email or "@" not in to_email:
+        raise HTTPException(status_code=400, detail="Por favor indica un correo destinatario válido.")
+    if not cfg.get("is_configured"):
+        raise HTTPException(status_code=400, detail="El servidor de correo (SMTP) aún no ha sido configurado.")
+
+    period_meta = _resolve_dashboard_period_meta(period)
+    summary = db.get_dashboard_summary(empresa_id=emp_id, sucursal_id=suc_id)
+    period_stats = db.get_dashboard_period_stats(
+        empresa_id=emp_id,
+        sucursal_id=suc_id,
+        period=period_meta["period_key"]
+    )
+    emp_report = db.get_report_dataset(
+        report_type="empleados",
+        start_date=period_meta["start_date"],
+        end_date=period_meta["end_date"],
+        empresa_id=emp_id,
+        sucursal_id=suc_id
+    )
+
+    company_name = target_comp.get("nombre") or "Empresa"
+    if suc_id is None:
+        branch_scope_label = "Todas las sucursales"
+    else:
+        suc_obj = next((s for s in target_comp.get("sucursales", []) if int(s["id"]) == int(suc_id)), None)
+        branch_scope_label = suc_obj.get("nombre") if suc_obj else "Sucursal"
+
+    today = datetime.date.today()
+    daily_counts = period_stats.get("daily_counts") or {}
+    daily_series = []
+    for offset in range(period_meta["chart_days"] - 1, -1, -1):
+        d_str = (today - datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+        daily_series.append({"day": d_str, "count": int(daily_counts.get(d_str, 0))})
+
+    emp_summary = emp_report.get("summary") or {}
+    employee_rows = emp_report.get("data") or []
+    total_employees = int(summary.get("total_empleados") or len(employee_rows))
+    present_employees = int(period_stats.get("present_employees") or 0)
+    coverage_pct = round((present_employees / total_employees) * 100, 1) if total_employees > 0 else 0.0
+
+    kpis = {
+        "valid_checkins": int(period_stats.get("valid_checkins") or 0),
+        "total_checkins": int(period_stats.get("total_checkins") or 0),
+        "present_employees": present_employees,
+        "total_employees": total_employees,
+        "coverage_pct": coverage_pct,
+        "total_retardos": int(emp_summary.get("total_retardos") or 0),
+        "total_faltas": int(emp_summary.get("total_faltas") or 0),
+        "total_incompletos": int(emp_summary.get("total_incompletos") or 0),
+        "total_horas": emp_summary.get("total_horas_trabajadas", 0),
+        "relojes_online": int(summary.get("relojes_online") or 0),
+        "relojes_total": int(summary.get("total_relojes") or 0)
+    }
+
+    if not subject:
+        subject = f"ACCESS — Reporte de Asistencia ({period_meta['label']}) · {company_name} ({branch_scope_label})"
+
+    by_branch = period_stats.get("by_branch") or []
+    html_email = mailer.generate_dashboard_summary_email_html(
+        company_name=company_name,
+        branch_scope_label=branch_scope_label,
+        period_label=period_meta["label"],
+        date_range_label=period_meta["date_range_label"],
+        kpis=kpis,
+        by_branch=by_branch,
+        daily_series=daily_series,
+        employee_rows=employee_rows,
+        notes=notes,
+        has_csv_attachment=attach_csv
+    )
+    text_email = mailer.generate_dashboard_summary_email_text(
+        company_name=company_name,
+        branch_scope_label=branch_scope_label,
+        period_label=period_meta["label"],
+        date_range_label=period_meta["date_range_label"],
+        kpis=kpis,
+        by_branch=by_branch,
+        employee_rows=employee_rows,
+        notes=notes
+    )
+
+    attachment_bytes = None
+    attachment_filename = None
+    if attach_csv:
+        csv_headers = [
+            "ID", "Colaborador", "Sucursal Base", "Área", "Horario",
+            "Días Asistidos", "Retardos", "Faltas", "Días Incompletos",
+            "Horas Trabajadas", "Checadas Válidas", "Rebotes", "Estatus"
+        ]
+        csv_buffer = io.StringIO()
+        csv_writer = csv.writer(csv_buffer)
+        csv_writer.writerow(csv_headers)
+        for r in employee_rows:
+            csv_writer.writerow([
+                f"#{r.get('codigo_empleado', '')}",
+                r.get("nombre", ""),
+                r.get("sucursal_base_nombre", ""),
+                r.get("area_nombre", ""),
+                r.get("horario_esperado") or r.get("turno", ""),
+                r.get("dias_asistidos", 0),
+                r.get("retardos", 0),
+                r.get("faltas", 0),
+                r.get("dias_incompletos", 0),
+                r.get("horas_trabajadas", 0),
+                r.get("total_validas", 0),
+                r.get("total_rebotes", 0),
+                r.get("estatus", "")
+            ])
+        attachment_bytes = ("\ufeff" + csv_buffer.getvalue()).encode("utf-8")
+        attachment_filename = f"reporte_inicio_{period_meta['period_key']}_{today.strftime('%Y%m%d')}.csv"
+
+    res = await asyncio.to_thread(
+        mailer.send_email_message,
+        to_email=to_email,
+        subject=subject,
+        html_content=html_email,
+        text_content=text_email,
+        attachment_filename=attachment_filename,
+        attachment_bytes=attachment_bytes,
+        config_override=cfg
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Error al enviar el reporte por correo."))
+    return {"status": "success", "message": f"Reporte ({period_meta['label']}) enviado con éxito a {to_email}."}
 
 
 if __name__ == "__main__":

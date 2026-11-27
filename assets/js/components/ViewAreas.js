@@ -2,7 +2,7 @@
 // Centraliza la gestión de Empresas, Sucursales, Áreas/Turnos/Horarios y Clave Dinámica TOTP (5 min)
 
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
-import ModalBase from './ModalBase.js';
+import ModalBase, { morphCollapseHooks } from './ModalBase.js';
 import ScheduleBlocksEditor from './ScheduleBlocksEditor.js';
 import { confirmDialog } from './ModalConfirm.js';
 
@@ -64,9 +64,16 @@ export default {
       return props.companies.find(c => c.id === props.empresaId) || props.companies[0] || null;
     });
 
+    const isAllBranches = computed(() => {
+      return Number(props.sucursalId) === 0 && (activeCompany.value?.sucursales || []).length > 1;
+    });
+
     const activeBranch = computed(() => {
+      if (Number(props.sucursalId) === 0) {
+        return { id: 0, nombre: 'Todas las sucursales', isAll: true };
+      }
       const sucs = activeCompany.value?.sucursales || [];
-      return sucs.find(s => s.id === props.sucursalId) || sucs[0] || null;
+      return sucs.find(s => Number(s.id) === Number(props.sucursalId)) || sucs[0] || null;
     });
 
     const formattedCountdown = computed(() => {
@@ -193,6 +200,14 @@ export default {
       } finally {
         isRemovingMember.value = null;
       }
+    }
+
+    function getMemberInitials(name) {
+      const parts = String(name || 'RH').trim().split(/\s+/).filter(Boolean);
+      if (parts.length >= 2) {
+        return (parts[0][0] + parts[1][0]).toUpperCase();
+      }
+      return (parts[0] || 'RH').slice(0, 2).toUpperCase();
     }
 
     watch([activeSection, () => props.empresaId], () => {
@@ -357,6 +372,8 @@ export default {
     const defaultBranchScheduleId = computed(() => {
       const list = props.schedules || [];
       if (!list.length) return null;
+      const def = list.find(s => Boolean(s.es_predeterminado));
+      if (def) return Number(def.id);
       const mat = list.find(s => String(s.nombre || '').toLowerCase().includes('matutino'));
       return Number((mat || list[0]).id);
     });
@@ -412,13 +429,36 @@ export default {
     // ==========================================
     const isScheduleModalOpen = ref(false);
     const isSavingSchedule = ref(false);
+    const settingDefaultScheduleId = ref(null);
     const returnToAreaModal = ref(false);
+    const LUNCH_DURATION_PRESETS = [30, 45, 60, 90];
     const scheduleForm = ref({
       id: null,
       nombre: '',
       descripcion: '',
       tolerancia_min: 10,
+      es_predeterminado: false,
+      comida_activa: false,
+      comida_modo: 'duracion',
+      comida_inicio: '14:00',
+      comida_fin: '15:00',
+      comida_duracion_min: 60,
+      comida_tolerancia_min: 10,
       bloques: []
+    });
+
+    function parseHHMMToMin(hhmm) {
+      if (!hhmm || typeof hhmm !== 'string' || !hhmm.includes(':')) return null;
+      const [h, m] = hhmm.split(':').map(Number);
+      if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+      return h * 60 + m;
+    }
+
+    const computedBlockLunchMinutes = computed(() => {
+      const s = parseHHMMToMin(scheduleForm.value.comida_inicio);
+      const e = parseHHMMToMin(scheduleForm.value.comida_fin);
+      if (s === null || e === null || e <= s) return 0;
+      return e - s;
     });
 
     function setScheduleTolerance(val) {
@@ -428,6 +468,16 @@ export default {
 
     function stepScheduleTolerance(delta) {
       setScheduleTolerance((Number(scheduleForm.value.tolerancia_min) || 0) + delta);
+    }
+
+    function setLunchDuration(val) {
+      const clamped = Math.max(15, Math.min(240, Math.round(Number(val) || 60)));
+      scheduleForm.value.comida_duracion_min = clamped;
+    }
+
+    function setLunchTolerance(val) {
+      const clamped = Math.max(0, Math.min(120, Math.round(Number(val) || 0)));
+      scheduleForm.value.comida_tolerancia_min = clamped;
     }
 
     function defaultStandardBlocks() {
@@ -450,6 +500,13 @@ export default {
         nombre: '',
         descripcion: '',
         tolerancia_min: 10,
+        es_predeterminado: !(props.schedules && props.schedules.length),
+        comida_activa: false,
+        comida_modo: 'duracion',
+        comida_inicio: '14:00',
+        comida_fin: '15:00',
+        comida_duracion_min: 60,
+        comida_tolerancia_min: 10,
         bloques: defaultStandardBlocks()
       };
       if (fromAreaModal && isModalOpen.value) {
@@ -471,9 +528,17 @@ export default {
       const cameFromArea = Boolean(isModalOpen.value);
       scheduleForm.value = {
         id: s.id,
+        sucursal_id: s.sucursal_id || props.sucursalId,
         nombre: s.nombre || '',
         descripcion: s.descripcion || '',
         tolerancia_min: s.tolerancia_min ?? 10,
+        es_predeterminado: Boolean(s.es_predeterminado || Number(s.id) === Number(defaultBranchScheduleId.value)),
+        comida_activa: Boolean(s.comida_activa),
+        comida_modo: s.comida_modo === 'bloque' ? 'bloque' : 'duracion',
+        comida_inicio: String(s.comida_inicio || '14:00').slice(0, 5),
+        comida_fin: String(s.comida_fin || '15:00').slice(0, 5),
+        comida_duracion_min: Number(s.comida_duracion_min ?? 60),
+        comida_tolerancia_min: Number(s.comida_tolerancia_min ?? 10),
         bloques: (s.bloques || []).map(b => ({
           dia_semana: Number(b.dia_semana),
           orden_bloque: Number(b.orden_bloque || 1),
@@ -512,7 +577,7 @@ export default {
             ...scheduleForm.value,
             es_plantilla: 1,
             empresa_id: props.empresaId,
-            sucursal_id: props.sucursalId
+            sucursal_id: scheduleForm.value.sucursal_id || props.sucursalId
           })
         });
         const data = await res.json().catch(() => ({}));
@@ -539,6 +604,64 @@ export default {
         emit('toast', 'Error de red al guardar el horario', 'error');
       } finally {
         isSavingSchedule.value = false;
+      }
+    }
+
+    async function toggleScheduleFormDefault() {
+      if (scheduleForm.value.es_predeterminado) {
+        const isExistingDefault = Boolean(
+          scheduleForm.value.id && Number(scheduleForm.value.id) === Number(defaultBranchScheduleId.value)
+        );
+        if (isExistingDefault) {
+          emit('toast', 'Este horario ya es el predeterminado. Activa el switch en otro horario para cambiarlo.', 'info');
+          return;
+        }
+        scheduleForm.value.es_predeterminado = false;
+        return;
+      }
+
+      const targetName = scheduleForm.value.nombre.trim() || 'Este horario';
+      const ok = await confirmDialog({
+        title: '¿Activar como horario predeterminado?',
+        message: `"${targetName}" pasará a ser el horario predeterminado de ${activeBranch.value?.nombre || 'la sucursal activa'}.`,
+        detail: 'Las nuevas áreas y colaboradores sin horario específico tomarán este horario automáticamente.',
+        variant: 'info',
+        confirmLabel: 'Sí, activar predeterminado'
+      });
+      if (ok) {
+        scheduleForm.value.es_predeterminado = true;
+      }
+    }
+
+    async function requestSetDefaultSchedule(s) {
+      if (!s) return;
+      if (Number(s.id) === Number(defaultBranchScheduleId.value)) {
+        emit('toast', 'Este horario ya es el predeterminado. Activa el switch en otro horario para cambiarlo.', 'info');
+        return;
+      }
+      const ok = await confirmDialog({
+        title: '¿Activar como horario predeterminado?',
+        message: `"${s.nombre}" pasará a ser el horario predeterminado de ${s.sucursal_nombre || activeBranch.value?.nombre || 'la sucursal'}.`,
+        detail: 'Las nuevas áreas y colaboradores sin horario específico tomarán este horario automáticamente. El horario predeterminado anterior dejará de serlo.',
+        variant: 'info',
+        confirmLabel: 'Sí, activar predeterminado'
+      });
+      if (!ok) return;
+
+      settingDefaultScheduleId.value = s.id;
+      try {
+        const res = await fetch(`/api/schedules/${s.id}/set-default`, { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          emit('toast', data.message || `"${s.nombre}" ahora es el horario predeterminado`);
+          emit('refresh');
+        } else {
+          emit('toast', data.detail || 'No se pudo cambiar el horario predeterminado', 'error');
+        }
+      } catch (e) {
+        emit('toast', 'Error de red al actualizar el horario predeterminado', 'error');
+      } finally {
+        settingDefaultScheduleId.value = null;
       }
     }
 
@@ -602,8 +725,10 @@ export default {
       activeSection.value = 'areas';
       isAreaScheduleDropdownOpen.value = false;
       const defSched = (props.schedules || []).find(s => Number(s.id) === Number(defaultBranchScheduleId.value)) || (props.schedules || [])[0] || null;
+      const fallbackBranch = (activeCompany.value?.sucursales || [])[0] || null;
       form.value = {
         id: null,
+        sucursal_id: isAllBranches.value ? (fallbackBranch?.id || null) : props.sucursalId,
         codigo: `AREA-0${props.areas.length + 1}`,
         nombre: '',
         responsable: '',
@@ -613,7 +738,7 @@ export default {
         tolerancia_min: defSched?.tolerancia_min ?? 10,
         dias_laborales: '1,2,3,4,5',
         prefijo_id: '',
-        ubicacion: activeBranch.value?.nombre || 'Sucursal Activa'
+        ubicacion: (isAllBranches.value ? fallbackBranch?.nombre : activeBranch.value?.nombre) || 'Sucursal Activa'
       };
       isModalOpen.value = true;
     }
@@ -684,7 +809,7 @@ export default {
           turno: chosenSched?.nombre || form.value.turno || 'Matutino',
           horario_id: chosenSched ? Number(chosenSched.id) : (form.value.horario_id || '__simple__'),
           empresa_id: props.empresaId,
-          sucursal_id: props.sucursalId
+          sucursal_id: form.value.sucursal_id || props.sucursalId
         };
         const res = await fetch('/api/areas', {
           method: 'POST',
@@ -724,6 +849,7 @@ export default {
       feedback,
       activeCompany,
       activeBranch,
+      isAllBranches,
       totpData,
       isLoadingTotp,
       isTotpVisible,
@@ -735,6 +861,7 @@ export default {
       hideInviteTotp,
       copyInviteCredentials,
       removeMember,
+      getMemberInitials,
       joinForm,
       isJoining,
       submitJoinCompany,
@@ -760,10 +887,18 @@ export default {
       selectedAreaSchedule,
       isScheduleModalOpen,
       isSavingSchedule,
+      settingDefaultScheduleId,
       returnToAreaModal,
+      LUNCH_DURATION_PRESETS,
       scheduleForm,
+      computedBlockLunchMinutes,
       setScheduleTolerance,
       stepScheduleTolerance,
+      setLunchDuration,
+      setLunchTolerance,
+      morphCollapseHooks,
+      toggleScheduleFormDefault,
+      requestSetDefaultSchedule,
       openNewSchedule,
       openNewScheduleFromArea,
       editSchedule,
@@ -915,13 +1050,13 @@ export default {
                 <button
                   v-if="comp.is_owner"
                   type="button"
-                  @click="selectCompanyAndBranch(comp.id, comp.sucursales[0]?.id); setSection('invitar')"
+                  @click="selectCompanyAndBranch(comp.id, (comp.sucursales || []).length > 1 ? 0 : comp.sucursales[0]?.id); setSection('invitar')"
                   class="px-3.5 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-900 font-bold text-[11px] flex items-center gap-1 cursor-pointer">
                   <i class="ph ph-key"></i> Clave Invitación
                 </button>
                 <button
                   type="button"
-                  @click="selectCompanyAndBranch(comp.id, comp.sucursales[0]?.id); isAddingBranch = true"
+                  @click="selectCompanyAndBranch(comp.id, (comp.sucursales || []).length > 1 ? 0 : comp.sucursales[0]?.id); isAddingBranch = true"
                   class="px-3.5 py-1.5 rounded-full bg-[#18181B] hover:bg-black text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer">
                   <i class="ph ph-plus"></i> Nueva Sucursal
                 </button>
@@ -1062,7 +1197,10 @@ export default {
                     <i class="ph ph-buildings text-lg text-charcoal-400"></i>
                   </span>
                   <div>
-                    <h3 class="text-sm font-semibold text-charcoal-900">{{ a.nombre }}</h3>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <h3 class="text-sm font-semibold text-charcoal-900">{{ a.nombre }}</h3>
+                      <span v-if="isAllBranches && a.sucursal_nombre" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-charcoal-100 text-charcoal-700">{{ a.sucursal_nombre }}</span>
+                    </div>
                     <span class="text-[10px] mono-code text-charcoal-400">{{ a.codigo }}</span>
                   </div>
                 </div>
@@ -1132,9 +1270,9 @@ export default {
               <i class="ph ph-calendar-check text-lg text-charcoal-400"></i>
             </span>
             <div class="min-w-0">
-              <h3 class="text-sm font-semibold text-charcoal-900">Horarios y Jornadas Flexibles</h3>
+              <h3 class="text-sm font-semibold text-charcoal-900">Configuración de Horarios</h3>
               <p class="text-[11px] text-charcoal-400">
-                Plantillas fijas, parciales o mixtas multi-bloque reutilizables por área o colaborador en <b class="text-charcoal-700">{{ activeBranch?.nombre || 'la sucursal activa' }}</b>
+                Administra las jornadas, tolerancias y bloques de entrada o salida disponibles para áreas y colaboradores en <b class="text-charcoal-700">{{ activeBranch?.nombre || 'la sucursal activa' }}</b>
               </p>
             </div>
           </div>
@@ -1178,6 +1316,7 @@ export default {
                   <div class="min-w-0">
                     <div class="flex items-center gap-2 flex-wrap">
                       <h3 class="text-sm font-semibold text-charcoal-900 truncate">{{ s.nombre }}</h3>
+                      <span v-if="isAllBranches && s.sucursal_nombre" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-charcoal-100 text-charcoal-700">{{ s.sucursal_nombre }}</span>
                       <span
                         v-if="Number(s.id) === Number(defaultBranchScheduleId)"
                         class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -1222,30 +1361,58 @@ export default {
                     <span class="font-bold text-emerald-700">{{ s.tolerancia_min }}m tol.</span>
                   </div>
                 </div>
+                <div v-if="s.comida_activa" class="pt-2 border-t border-charcoal-200/60 flex items-center justify-between gap-2 text-[11px]">
+                  <span class="inline-flex items-center gap-1.5 font-semibold text-amber-700">
+                    <i class="ph ph-fork-knife text-xs"></i>
+                    <span>Comida ({{ s.comida_modo === 'bloque' ? 'Bloque' : 'Duración' }})</span>
+                  </span>
+                  <span class="mono-code font-bold text-charcoal-800">{{ s.comida_resumen }}</span>
+                </div>
               </div>
             </div>
 
-            <!-- Pie con asignación y acciones -->
-            <div class="pt-3 border-t border-charcoal-100 flex items-center justify-between gap-2">
-              <span class="text-[11px] text-charcoal-500 mono-code">
-                {{ s.areas_count || 0 }} área(s) · {{ s.empleados_count || 0 }} colab.
-              </span>
+            <!-- Pie con switch predeterminado, asignación y acciones -->
+            <div class="pt-3 border-t border-charcoal-100 space-y-2.5">
+              <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-offwhite border border-charcoal-200/70">
+                <div class="min-w-0">
+                  <span class="text-[11px] font-bold text-charcoal-800 block leading-tight">Predeterminado</span>
+                  <span class="text-[10px] text-charcoal-500 block truncate">
+                    {{ Number(s.id) === Number(defaultBranchScheduleId) ? 'Horario base para nuevas áreas' : 'Activar como base de sucursal' }}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  :disabled="settingDefaultScheduleId === s.id"
+                  @click="requestSetDefaultSchedule(s)"
+                  class="w-10 h-5 rounded-full transition-colors relative cursor-pointer shrink-0 flex items-center disabled:opacity-50"
+                  :class="Number(s.id) === Number(defaultBranchScheduleId) ? 'bg-emerald-600' : 'bg-charcoal-200 hover:bg-charcoal-300'">
+                  <span
+                    class="block w-3.5 h-3.5 rounded-full bg-white shadow-xs transition-transform"
+                    :class="Number(s.id) === Number(defaultBranchScheduleId) ? 'translate-x-[22px]' : 'translate-x-[3px]'"></span>
+                </button>
+              </div>
 
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  @click="editSchedule(s)"
-                  class="px-3.5 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-xs font-semibold cursor-pointer">
-                  <i class="ph ph-pencil-simple"></i> Editar
-                </button>
-                <button
-                  type="button"
-                  :disabled="schedules.length <= 1"
-                  :title="schedules.length <= 1 ? 'Siempre debe existir al menos un horario en la sucursal' : 'Eliminar horario'"
-                  @click="deleteSchedule(s)"
-                  class="px-2.5 py-1.5 rounded-full text-red-600 hover:bg-red-50 disabled:opacity-35 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer">
-                  <i class="ph ph-trash"></i>
-                </button>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] text-charcoal-500 mono-code">
+                  {{ s.areas_count || 0 }} área(s) · {{ s.empleados_count || 0 }} colab.
+                </span>
+
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    @click="editSchedule(s)"
+                    class="px-3.5 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-xs font-semibold cursor-pointer">
+                    <i class="ph ph-pencil-simple"></i> Editar
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="schedules.length <= 1"
+                    :title="schedules.length <= 1 ? 'Siempre debe existir al menos un horario en la sucursal' : 'Eliminar horario'"
+                    @click="deleteSchedule(s)"
+                    class="px-2.5 py-1.5 rounded-full text-red-600 hover:bg-red-50 disabled:opacity-35 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer">
+                    <i class="ph ph-trash"></i>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1254,185 +1421,291 @@ export default {
       </div>
 
       <!-- ================= TAB 3: EQUIPO RH Y UNIRSE CON CÓDIGO ================= -->
-      <div v-else-if="activeSection === 'invitar'" class="space-y-6 text-xs">
+      <div v-else-if="activeSection === 'invitar'" class="space-y-5 text-xs">
 
-        <!-- 1. OPCIÓN POR DEFECTO: UNIRSE A UNA EMPRESA CON CÓDIGO -->
-        <div class="bg-white rounded-3xl p-6 border border-charcoal-200 shadow-sm space-y-5">
-          <div class="p-4 rounded-2xl bg-offwhite border border-charcoal-200 flex items-start gap-3">
-            <span class="w-5 flex items-center justify-center shrink-0 mt-0.5"><i class="ph ph-sign-in text-lg text-charcoal-400"></i></span>
-            <div>
-              <h3 class="text-sm font-semibold text-charcoal-900">Unirse a una Empresa con Código</h3>
-              <p class="text-[11px] text-charcoal-500 mt-0.5 leading-relaxed">
-                Solicita al creador de la empresa el <b>Código de Invitación</b> y la <b>Clave Dinámica de 6 dígitos</b> vigente (la clave se genera bajo demanda y cambia cada 5 minutos por seguridad).
-              </p>
-            </div>
-          </div>
+        <!-- FILA SUPERIOR: INVITAR AL EQUIPO / NIVEL DE ACCESO + UNIRSE A EMPRESA -->
+        <div :class="activeCompany ? 'grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch' : ''">
 
-          <div class="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-4 sm:items-end">
-            <div>
-              <label class="block font-semibold text-charcoal-800 mb-1.5">Código de Invitación de la Empresa</label>
-              <input v-model="joinForm.codigo_invitacion" type="text" placeholder="Ej: EMP-QUODO-01"
-                class="w-full h-11 px-4 rounded-xl border border-charcoal-200 mono-code font-bold uppercase">
-            </div>
-            <div>
-              <label class="block font-semibold text-charcoal-800 mb-1.5">Clave Dinámica Vigente (6 dígitos)</label>
-              <input v-model="joinForm.clave_dinamica" type="text" maxlength="7" placeholder="Ej: 482910"
-                class="w-full h-11 px-4 rounded-xl border border-charcoal-200 mono-code font-bold tracking-widest">
-            </div>
-            <button
-              type="button"
-              :disabled="isJoining"
-              @click="submitJoinCompany"
-              class="h-11 px-5 rounded-full bg-[#18181B] hover:bg-black disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap">
-              <i class="ph ph-sign-in"></i>
-              <span>{{ isJoining ? 'Verificando...' : 'Unirme' }}</span>
-            </button>
-          </div>
-        </div>
+          <!-- 1. INVITAR AL EQUIPO / CLAVE DINÁMICA (OWNER) O NIVEL DE ACCESO (MIEMBRO RH) -->
+          <div v-if="activeCompany" class="bg-white rounded-3xl border border-charcoal-200 shadow-sm flex flex-col overflow-hidden">
 
-        <!-- 2. GENERADOR DE CLAVE DINÁMICA BAJO DEMANDA (SOLO CREADOR / OWNER) -->
-        <div v-if="activeCompany && activeCompany.is_owner" class="space-y-4">
-          <div v-if="!isTotpVisible" class="bg-white rounded-3xl p-6 border border-charcoal-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div class="space-y-1">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-[10px] mono-code uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-charcoal-100 text-charcoal-700 font-bold">
-                  Invitar a mi Equipo RH
-                </span>
-                <span class="text-[11px] mono-code text-charcoal-500">
-                  Código fijo: <b class="text-charcoal-900">{{ activeCompany.codigo_invitacion }}</b>
-                </span>
-              </div>
-              <h4 class="text-sm font-semibold text-charcoal-900 flex items-center gap-3"><span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-key text-lg text-charcoal-400"></i></span><span>Compartir acceso a {{ activeCompany.nombre }}</span></h4>
-              <p class="text-[11px] text-charcoal-500 max-w-xl">
-                Por seguridad, la clave dinámica de 6 dígitos solo se genera cuando la solicitas y tiene validez de 5 minutos.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              :disabled="isLoadingTotp"
-              @click="requestInviteTotp"
-              class="px-5 py-2.5 rounded-full bg-[#18181B] hover:bg-black disabled:opacity-60 text-white font-bold text-xs flex items-center gap-2 shrink-0 cursor-pointer">
-              <i class="ph ph-key text-base"></i>
-              <span>{{ isLoadingTotp ? 'Generando...' : 'Generar Clave Dinámica (5 min)' }}</span>
-            </button>
-          </div>
-
-          <div v-else class="p-6 rounded-3xl bg-white border border-charcoal-200 shadow-sm space-y-5">
-            <div class="flex items-center justify-between flex-wrap gap-3">
-              <div>
-                <span class="text-[10px] mono-code uppercase tracking-wider text-charcoal-400 font-semibold block">
-                  Autorización Criptográfica TOTP • Ventana de 5 Minutos
-                </span>
-                <h4 class="text-sm font-semibold text-charcoal-900 mt-1 flex items-center gap-3"><span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-key text-lg text-charcoal-400"></i></span><span>{{ activeCompany.nombre }}</span></h4>
-              </div>
-              <div class="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  @click="copyInviteCredentials"
-                  class="px-3.5 py-2 rounded-full bg-[#18181B] hover:bg-black text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer">
-                  <i class="ph ph-copy"></i> Copiar Datos
-                </button>
-                <button
-                  type="button"
-                  @click="hideInviteTotp"
-                  class="px-3.5 py-2 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 font-semibold text-xs flex items-center gap-1.5 cursor-pointer">
-                  <i class="ph ph-eye-slash"></i> Ocultar Clave
-                </button>
-              </div>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
-              <div class="p-5 rounded-2xl bg-offwhite border border-charcoal-200">
-                <span class="text-[10px] uppercase text-charcoal-400 font-bold block">1. Código de Invitación Empresa</span>
-                <span class="text-xl mono-code font-black tracking-wider text-charcoal-900 mt-1 block">
-                  {{ totpData.codigo_invitacion || activeCompany.codigo_invitacion }}
-                </span>
-              </div>
-
-              <div class="p-5 rounded-2xl bg-offwhite border border-charcoal-200">
-                <div class="flex items-center justify-between">
-                  <span class="text-[10px] uppercase text-charcoal-400 font-bold">2. Clave Dinámica (5 min)</span>
-                  <span class="text-[11px] mono-code font-bold text-charcoal-500 flex items-center gap-1">
-                    <i class="ph ph-timer"></i> {{ formattedCountdown }}
+            <template v-if="activeCompany.is_owner">
+              <div class="px-6 py-4 border-b border-charcoal-100 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="w-5 flex items-center justify-center shrink-0">
+                    <i class="ph ph-key text-lg text-charcoal-400"></i>
                   </span>
+                  <div class="min-w-0">
+                    <h3 class="text-sm font-semibold text-charcoal-900 truncate">Invitar a {{ activeCompany.nombre }}</h3>
+                    <p class="text-[11px] text-charcoal-400 mt-0.5">Comparte acceso temporal de 5 min con personal de RH</p>
+                  </div>
                 </div>
-                <span class="text-2xl mono-code font-black tracking-widest text-charcoal-900 mt-1 block">
-                  {{ isLoadingTotp ? '--- ---' : totpData.clave_formateada }}
+                <span
+                  v-if="!isTotpVisible"
+                  class="text-[10px] mono-code font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-charcoal-100 text-charcoal-600 shrink-0">
+                  TOTP · 5 min
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center gap-1.5 text-[11px] mono-code font-bold text-charcoal-900 shrink-0">
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                  <span>{{ formattedCountdown }}</span>
                 </span>
               </div>
-            </div>
 
-            <div class="space-y-1">
-              <div class="w-full h-1.5 rounded-full bg-charcoal-100 overflow-hidden">
-                <div
-                  class="h-full bg-charcoal-900 transition-all duration-1000"
-                  :style="{ width: countdownProgressPct + '%' }"></div>
+              <div v-if="!isTotpVisible" class="p-6 flex-1 flex flex-col justify-between gap-5">
+                <div class="space-y-4">
+                  <div class="flex items-baseline justify-between gap-4 pb-4 border-b border-charcoal-100">
+                    <div>
+                      <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400 block">Código de empresa</span>
+                      <span class="text-lg mono-code font-black tracking-tight text-charcoal-900 mt-0.5 block select-all">
+                        {{ activeCompany.codigo_invitacion }}
+                      </span>
+                    </div>
+                    <span class="text-[11px] text-charcoal-400 shrink-0">Código fijo</span>
+                  </div>
+                  <p class="text-xs text-charcoal-500 leading-relaxed">
+                    Por seguridad, la clave dinámica de 6 dígitos solo se genera bajo demanda y expira automáticamente cada 5 minutos.
+                  </p>
+                </div>
+
+                <div class="pt-4 border-t border-charcoal-100 flex items-center justify-between gap-3 flex-wrap">
+                  <span class="text-[11px] text-charcoal-400 flex items-center gap-1.5">
+                    <i class="ph ph-shield-check text-sm"></i>
+                    <span>Solo visible para administradores</span>
+                  </span>
+                  <button
+                    type="button"
+                    :disabled="isLoadingTotp"
+                    @click="requestInviteTotp"
+                    class="h-10 px-5 rounded-full bg-[#18181B] hover:bg-black disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0 shadow-2xs">
+                    <i :class="['ph text-sm', isLoadingTotp ? 'ph-spinner animate-spin' : 'ph-key']"></i>
+                    <span>{{ isLoadingTotp ? 'Generando...' : 'Generar clave dinámica' }}</span>
+                  </button>
+                </div>
               </div>
-              <p class="text-[11px] text-charcoal-400">
-                Esta clave se regenera automáticamente cada <b>5 minutos</b> mientras permanezca visible. Compártela únicamente con el personal de RH que deseas autorizar en tu empresa.
-              </p>
-            </div>
+
+              <div v-else class="p-6 flex-1 flex flex-col justify-between gap-5">
+                <div class="space-y-4">
+                  <div class="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-charcoal-100">
+                    <div class="pb-4 sm:pb-0 sm:pr-5">
+                      <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400 block">1. Código de empresa</span>
+                      <span class="text-lg mono-code font-black tracking-tight text-charcoal-900 mt-1 block select-all">
+                        {{ totpData.codigo_invitacion || activeCompany.codigo_invitacion }}
+                      </span>
+                    </div>
+                    <div class="pt-4 sm:pt-0 sm:pl-5">
+                      <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400 block">2. Clave dinámica (6 dígitos)</span>
+                      <span class="text-2xl mono-code font-black tracking-[0.18em] text-charcoal-900 mt-0.5 block leading-tight select-all">
+                        {{ isLoadingTotp ? '--- ---' : totpData.clave_formateada }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="space-y-2">
+                    <div class="w-full h-1.5 rounded-full bg-charcoal-100 overflow-hidden">
+                      <div
+                        class="h-full bg-[#18181B] rounded-full transition-all duration-1000"
+                        :style="{ width: countdownProgressPct + '%' }"></div>
+                    </div>
+                    <p class="text-[11px] text-charcoal-400 leading-relaxed">
+                      Se renueva automáticamente cada 5 minutos mientras permanezca visible. Compártela solo con personal RH autorizado.
+                    </p>
+                  </div>
+                </div>
+
+                <div class="pt-4 border-t border-charcoal-100 flex items-center justify-end gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    @click="hideInviteTotp"
+                    class="h-9 px-4 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer">
+                    <i class="ph ph-eye-slash text-sm"></i>
+                    <span>Ocultar</span>
+                  </button>
+                  <button
+                    type="button"
+                    @click="copyInviteCredentials"
+                    class="h-9 px-4 rounded-full bg-[#18181B] hover:bg-black text-white font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs">
+                    <i class="ph ph-copy text-sm"></i>
+                    <span>Copiar datos</span>
+                  </button>
+                </div>
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="px-6 py-4 border-b border-charcoal-100 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="w-5 flex items-center justify-center shrink-0">
+                    <i class="ph ph-shield-check text-lg text-charcoal-400"></i>
+                  </span>
+                  <div class="min-w-0">
+                    <h3 class="text-sm font-semibold text-charcoal-900 truncate">Acceso en {{ activeCompany.nombre }}</h3>
+                    <p class="text-[11px] text-charcoal-400 mt-0.5">Nivel de permisos de tu cuenta en esta empresa</p>
+                  </div>
+                </div>
+                <span class="text-[10px] mono-code font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-charcoal-100 text-charcoal-700 shrink-0">
+                  Miembro RH
+                </span>
+              </div>
+
+              <div class="p-6 flex-1 flex flex-col justify-between gap-5">
+                <div class="space-y-4">
+                  <div class="flex items-baseline justify-between gap-4 pb-4 border-b border-charcoal-100">
+                    <div>
+                      <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400 block">Código de empresa</span>
+                      <span class="text-lg mono-code font-black tracking-tight text-charcoal-900 mt-0.5 block select-all">
+                        {{ activeCompany.codigo_invitacion }}
+                      </span>
+                    </div>
+                    <span class="text-[11px] text-charcoal-400 shrink-0">Solo lectura</span>
+                  </div>
+                  <p class="text-xs text-charcoal-500 leading-relaxed">
+                    Solo el creador o administrador de esta empresa puede generar claves dinámicas de invitación o revocar miembros. Puedes usar el formulario contiguo para unirte a otra empresa.
+                  </p>
+                </div>
+
+                <div class="pt-4 border-t border-charcoal-100 flex items-center gap-2 text-[11px] text-charcoal-400">
+                  <i class="ph ph-lock-simple text-sm shrink-0"></i>
+                  <span>Gestión de invitaciones restringida al administrador</span>
+                </div>
+              </div>
+            </template>
+
           </div>
+
+          <!-- 2. UNIRSE A UNA EMPRESA CON CÓDIGO -->
+          <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm flex flex-col overflow-hidden">
+            <div class="px-6 py-4 border-b border-charcoal-100 flex items-center gap-3">
+              <span class="w-5 flex items-center justify-center shrink-0">
+                <i class="ph ph-sign-in text-lg text-charcoal-400"></i>
+              </span>
+              <div class="min-w-0">
+                <h3 class="text-sm font-semibold text-charcoal-900">Unirse a una empresa</h3>
+                <p class="text-[11px] text-charcoal-400 mt-0.5">Vincula tu cuenta usando el código y clave dinámica de 6 dígitos</p>
+              </div>
+            </div>
+
+            <form @submit.prevent="submitJoinCompany" class="p-6 flex-1 flex flex-col justify-between gap-5">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-xs font-bold text-charcoal-800 mb-1.5">Código de invitación</label>
+                  <input
+                    v-model="joinForm.codigo_invitacion"
+                    type="text"
+                    placeholder="Ej: EMP-QUODO-01"
+                    class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white text-xs text-charcoal-900 placeholder:text-charcoal-400 mono-code font-bold uppercase focus:outline-none focus:border-charcoal-900 focus:ring-2 focus:ring-charcoal-900/10 transition-colors">
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-charcoal-800 mb-1.5">Clave dinámica (6 dígitos)</label>
+                  <input
+                    v-model="joinForm.clave_dinamica"
+                    type="text"
+                    maxlength="7"
+                    placeholder="Ej: 482910"
+                    class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white text-xs text-charcoal-900 placeholder:text-charcoal-400 mono-code font-bold tracking-[0.2em] focus:outline-none focus:border-charcoal-900 focus:ring-2 focus:ring-charcoal-900/10 transition-colors">
+                </div>
+              </div>
+
+              <div class="pt-4 border-t border-charcoal-100 flex items-center justify-between gap-3 flex-wrap">
+                <span class="text-[11px] text-charcoal-400">Solicita ambos datos al creador de la empresa</span>
+                <button
+                  type="submit"
+                  :disabled="isJoining"
+                  class="h-10 px-5 rounded-full bg-[#18181B] hover:bg-black disabled:opacity-50 text-white font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-2xs">
+                  <i :class="['ph text-sm', isJoining ? 'ph-spinner animate-spin' : 'ph-sign-in']"></i>
+                  <span>{{ isJoining ? 'Verificando...' : 'Unirme' }}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+
         </div>
 
-        <div v-else-if="activeCompany" class="p-5 rounded-3xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-3">
-          <i class="ph ph-shield-warning text-lg text-amber-700 shrink-0 mt-0.5"></i>
-          <div>
-            <p class="font-bold text-xs">Acceso como Miembro RH en {{ activeCompany.nombre }}</p>
-            <p class="text-[11px] opacity-90 mt-0.5">
-              Solo el creador/administrador de esta empresa puede generar claves dinámicas de invitación o revocar miembros. Puedes usar el formulario superior para unirte a otra empresa si cuentas con un código vigente.
-            </p>
-          </div>
-        </div>
-
-        <!-- 3. GESTIÓN DE PERSONAS UNIDAS -->
-        <div v-if="activeCompany" class="p-6 rounded-3xl bg-white border border-charcoal-200 shadow-sm space-y-4">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-charcoal-100">
-            <div>
-              <h5 class="text-sm font-semibold text-charcoal-900 flex items-center gap-3"><span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-users-three text-lg text-charcoal-400"></i></span><span>Personas con acceso a {{ activeCompany.nombre }}</span></h5>
-              <p class="text-[11px] text-charcoal-500">
-                {{ activeCompany.is_owner ? 'Administra quién forma parte del equipo RH de esta empresa.' : 'Listado de colaboradores RH vinculados a esta empresa.' }}
-              </p>
+        <!-- 3. GESTIÓN DE PERSONAS UNIDAS (TARJETA TABLA ESTILO APP) -->
+        <div v-if="activeCompany" class="bg-white rounded-3xl border border-charcoal-200 shadow-sm overflow-hidden flex flex-col">
+          <div class="px-6 py-4 border-b border-charcoal-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="w-5 flex items-center justify-center shrink-0">
+                <i class="ph ph-users-three text-lg text-charcoal-400"></i>
+              </span>
+              <div class="min-w-0">
+                <h3 class="text-sm font-semibold text-charcoal-900 truncate">Personas con acceso a {{ activeCompany.nombre }}</h3>
+                <p class="text-[11px] text-charcoal-400 mt-0.5">
+                  {{ activeCompany.is_owner ? 'Administra quién forma parte del equipo RH de esta empresa.' : 'Listado de colaboradores RH vinculados a esta empresa.' }}
+                </p>
+              </div>
             </div>
-            <span class="text-[11px] mono-code font-bold px-3 py-1 rounded-full bg-charcoal-100 text-charcoal-700 self-start sm:self-auto">
+            <span class="text-[11px] mono-code font-semibold px-3 py-1 rounded-full bg-charcoal-100 text-charcoal-700 self-start sm:self-auto shrink-0">
               {{ activeCompany.usuarios_miembros?.length || 0 }} integrante(s)
             </span>
           </div>
 
-          <div v-if="activeCompany.usuarios_miembros && activeCompany.usuarios_miembros.length" class="divide-y divide-charcoal-100">
-            <div v-for="m in activeCompany.usuarios_miembros" :key="m.id" class="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div class="min-w-0">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <span class="font-bold text-charcoal-900 text-xs">{{ m.nombre }}</span>
-                  <span class="text-[10px] mono-code font-semibold tracking-wider"
-                    :class="m.rol_empresa === 'OWNER' ? 'text-charcoal-900' : 'text-charcoal-400'">
-                    {{ m.rol_empresa === 'OWNER' ? 'ADMINISTRADOR (CREADOR)' : 'MIEMBRO RH' }}
-                  </span>
-                </div>
-                <div class="text-[11px] text-charcoal-500 mt-0.5 flex items-center gap-2 flex-wrap">
-                  <span class="mono-code">{{ m.email }}</span>
-                  <span v-if="m.joined_at" class="text-charcoal-400">• Unido: {{ String(m.joined_at).slice(0, 10) }}</span>
-                </div>
-              </div>
+          <div v-if="activeCompany.usuarios_miembros && activeCompany.usuarios_miembros.length" class="overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-charcoal-100 bg-charcoal-50/80 text-[10px] font-bold uppercase tracking-wider text-charcoal-400">
+                  <th class="py-3 px-6">Integrante</th>
+                  <th class="py-3 px-4">Correo</th>
+                  <th class="py-3 px-4">Rol</th>
+                  <th class="py-3 px-4">Fecha de ingreso</th>
+                  <th v-if="activeCompany.is_owner" class="py-3 px-6 text-right">Acceso</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-charcoal-100 text-xs">
+                <tr
+                  v-for="m in activeCompany.usuarios_miembros"
+                  :key="m.id"
+                  class="hover:bg-charcoal-50/70 transition-colors">
+                  <td class="py-3.5 px-6">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <div
+                        class="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
+                        :class="m.rol_empresa === 'OWNER' ? 'bg-[#18181B] text-white' : 'bg-charcoal-100 text-charcoal-700'">
+                        {{ getMemberInitials(m.nombre) }}
+                      </div>
+                      <span class="font-bold text-charcoal-900 truncate">{{ m.nombre }}</span>
+                    </div>
+                  </td>
+                  <td class="py-3.5 px-4 mono-code text-charcoal-600">
+                    {{ m.email }}
+                  </td>
+                  <td class="py-3.5 px-4">
+                    <span
+                      class="px-2.5 py-0.5 rounded-full text-[10px] mono-code font-bold uppercase tracking-wider"
+                      :class="m.rol_empresa === 'OWNER' ? 'bg-[#18181B] text-white' : 'bg-charcoal-100 text-charcoal-700'">
+                      {{ m.rol_empresa === 'OWNER' ? 'Administrador' : 'Miembro RH' }}
+                    </span>
+                  </td>
+                  <td class="py-3.5 px-4 mono-code text-charcoal-500">
+                    {{ m.joined_at ? String(m.joined_at).slice(0, 10) : '—' }}
+                  </td>
+                  <td v-if="activeCompany.is_owner" class="py-3.5 px-6 text-right">
+                    <button
+                      v-if="m.rol_empresa !== 'OWNER'"
+                      type="button"
+                      :disabled="isRemovingMember === m.id"
+                      @click="removeMember(m)"
+                      class="px-3 py-1.5 rounded-full border border-charcoal-200 hover:border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-50 text-charcoal-600 hover:text-rose-700 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer">
+                      <i :class="['ph text-sm', isRemovingMember === m.id ? 'ph-spinner animate-spin' : 'ph-user-minus']"></i>
+                      <span>{{ isRemovingMember === m.id ? 'Revocando...' : 'Revocar' }}</span>
+                    </button>
+                    <span v-else class="text-[11px] text-charcoal-400 font-medium">Creador</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
 
-              <div v-if="activeCompany.is_owner && m.rol_empresa !== 'OWNER'" class="shrink-0">
-                <button
-                  type="button"
-                  :disabled="isRemovingMember === m.id"
-                  @click="removeMember(m)"
-                  class="px-3.5 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 border border-rose-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer">
-                  <i class="ph ph-user-minus"></i>
-                  <span>{{ isRemovingMember === m.id ? 'Revocando...' : 'Revocar Acceso' }}</span>
-                </button>
-              </div>
-            </div>
+          <div v-else class="p-10 text-center flex flex-col items-center justify-center">
+            <i class="ph ph-users-three text-4xl text-charcoal-300 mb-2"></i>
+            <p class="text-sm font-bold text-charcoal-800">Sin integrantes vinculados</p>
           </div>
 
           <div
             v-if="activeCompany.is_owner && !activeCompany.usuarios_miembros?.some(m => m.rol_empresa !== 'OWNER')"
-            class="p-4 rounded-2xl bg-offwhite border border-charcoal-200/70 text-[11px] text-charcoal-600 flex items-center gap-2.5">
-            <i class="ph ph-info text-base text-charcoal-500 shrink-0"></i>
+            class="px-6 py-3.5 border-t border-charcoal-100 bg-charcoal-50/40 text-[11px] text-charcoal-500 flex items-center gap-2.5">
+            <i class="ph ph-info text-base text-charcoal-400 shrink-0"></i>
             <span>Aún no hay otros miembros de RH unidos a esta empresa. Cuando necesites invitar a alguien, genera una clave dinámica arriba y sus accesos aparecerán aquí para gestionarlos.</span>
           </div>
         </div>
@@ -1603,7 +1876,7 @@ export default {
                           <div
                             class="text-[10px] mono-code mt-0.5 truncate"
                             :class="selectedAreaSchedule && Number(selectedAreaSchedule.id) === Number(s.id) ? 'text-white/75' : 'text-charcoal-500'">
-                            {{ s.resumen_corto }} · {{ s.horas_semanales }}h/sem · {{ s.tolerancia_min }}m tol.
+                            {{ s.es_mixto ? ((s.dias_laborales ? String(s.dias_laborales).split(',').filter(Boolean).length + ' días' : 'Flexible')) : s.resumen_corto }} · {{ s.horas_semanales }}h/sem · {{ s.tolerancia_min }}m tol.
                           </div>
                         </div>
                         <i
@@ -1669,10 +1942,17 @@ export default {
                   {{ selectedAreaSchedule.es_mixto ? 'Mixto / Parcial' : 'Fijo' }}
                 </span>
               </div>
-              <div class="flex items-center gap-2 mono-code text-[11px]">
+              <div class="flex items-center gap-2 mono-code text-[11px] flex-wrap">
                 <span class="font-bold text-charcoal-900">{{ selectedAreaSchedule.horas_semanales }}h / sem</span>
                 <span class="text-charcoal-300">·</span>
                 <span class="font-bold text-emerald-700">{{ selectedAreaSchedule.tolerancia_min }} min tolerancia</span>
+                <template v-if="selectedAreaSchedule.comida_activa">
+                  <span class="text-charcoal-300">·</span>
+                  <span class="inline-flex items-center gap-1 font-bold text-amber-700">
+                    <i class="ph ph-fork-knife text-xs"></i>
+                    <span>{{ selectedAreaSchedule.comida_resumen }}</span>
+                  </span>
+                </template>
               </div>
             </div>
 
@@ -1694,10 +1974,10 @@ export default {
         </div>
 
         <!-- VISTA 2: MODAL DE CREACIÓN / EDICIÓN DE HORARIO (EL MISMO MODAL SE CONVIERTE AQUÍ) -->
-        <div v-else key="view-schedule-creator" class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start text-xs animate-in fade-in duration-150">
+        <div v-else key="view-schedule-creator" class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch text-xs animate-in fade-in duration-150">
 
-          <!-- COLUMNA IZQUIERDA (4 cols): IDENTIFICACIÓN Y SLIDER DE TOLERANCIA -->
-          <div class="lg:col-span-4 space-y-3.5">
+          <!-- COLUMNA IZQUIERDA (4 cols): IDENTIFICACIÓN, TOLERANCIA Y COMIDA -->
+          <div class="lg:col-span-4 flex flex-col gap-3.5">
             <div class="p-4 rounded-3xl bg-white border border-charcoal-200 space-y-3.5">
               <div class="flex items-center gap-3 pb-2.5 border-b border-charcoal-100">
                 <span class="w-5 flex items-center justify-center shrink-0">
@@ -1729,6 +2009,24 @@ export default {
                   type="text"
                   placeholder="Ej: L-M-V partido 8-11 y 15-18, M-J tarde"
                   class="w-full h-9 px-3.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+              </div>
+
+              <div class="pt-2.5 border-t border-charcoal-100 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <span class="font-bold text-charcoal-800 block">Horario predeterminado</span>
+                  <span class="text-[11px] text-charcoal-500 block truncate">
+                    {{ scheduleForm.es_predeterminado ? 'Se asigna por defecto en esta sucursal' : 'Opcional para nuevas áreas y personal' }}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  @click="toggleScheduleFormDefault"
+                  class="w-10 h-5 rounded-full transition-colors relative cursor-pointer shrink-0 flex items-center"
+                  :class="scheduleForm.es_predeterminado ? 'bg-emerald-600' : 'bg-charcoal-200'">
+                  <span
+                    class="block w-3.5 h-3.5 rounded-full bg-white shadow-xs transition-transform"
+                    :class="scheduleForm.es_predeterminado ? 'translate-x-[22px]' : 'translate-x-[3px]'"></span>
+                </button>
               </div>
             </div>
 
@@ -1775,20 +2073,141 @@ export default {
               </div>
             </div>
 
-            <!-- Nota informativa de reglas de asistencia -->
-            <div class="p-3.5 rounded-3xl bg-offwhite border border-charcoal-200/80 space-y-1.5 text-[11px] text-charcoal-600">
-              <div class="font-semibold text-charcoal-900 flex items-center gap-3">
-                <span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-info text-lg text-charcoal-400"></i></span>
-                <span>Motor de Jornadas Mixtas y Partidas</span>
+            <!-- Tarjeta Configurable: Horario de Comida -->
+            <div class="p-4 rounded-3xl bg-white border border-charcoal-200">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="w-5 flex items-center justify-center shrink-0">
+                    <i class="ph ph-fork-knife text-lg text-charcoal-400"></i>
+                  </span>
+                  <div class="min-w-0">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">
+                      Horario de Comida
+                    </span>
+                    <span class="text-[11px] text-charcoal-500 block truncate">
+                      {{ scheduleForm.comida_activa ? 'Registro de salida y regreso activo' : 'No requiere checada de comida' }}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  @click="scheduleForm.comida_activa = !scheduleForm.comida_activa"
+                  class="w-10 h-5 rounded-full transition-colors relative cursor-pointer shrink-0 flex items-center"
+                  :class="scheduleForm.comida_activa ? 'bg-[#18181B]' : 'bg-charcoal-200'">
+                  <span
+                    class="block w-3.5 h-3.5 rounded-full bg-white shadow-xs transition-transform"
+                    :class="scheduleForm.comida_activa ? 'translate-x-[22px]' : 'translate-x-[3px]'"></span>
+                </button>
               </div>
-              <p class="leading-relaxed">
-                Activa cualquier día y pulsa <b>+ Bloque</b> para turnos partidos. El sistema contabiliza máximo 1 retardo por día y reporta las horas reales trabajadas.
-              </p>
+
+              <Transition
+                :css="false"
+                @before-enter="morphCollapseHooks.onBeforeEnter"
+                @enter="morphCollapseHooks.onEnter"
+                @after-enter="morphCollapseHooks.onAfterEnter"
+                @enter-cancelled="morphCollapseHooks.onEnterCancelled"
+                @before-leave="morphCollapseHooks.onBeforeLeave"
+                @leave="morphCollapseHooks.onLeave"
+                @after-leave="morphCollapseHooks.onAfterLeave"
+                @leave-cancelled="morphCollapseHooks.onLeaveCancelled">
+                <div v-if="scheduleForm.comida_activa" class="origin-top">
+                  <div class="mt-3 pt-3 border-t border-charcoal-100 space-y-3">
+                    <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-charcoal-100/80">
+                      <button
+                        type="button"
+                        @click="scheduleForm.comida_modo = 'duracion'"
+                        class="py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer"
+                        :class="scheduleForm.comida_modo === 'duracion' ? 'bg-white text-charcoal-900 shadow-2xs' : 'text-charcoal-600 hover:text-charcoal-900'">
+                        Por tiempo (min)
+                      </button>
+                      <button
+                        type="button"
+                        @click="scheduleForm.comida_modo = 'bloque'"
+                        class="py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer"
+                        :class="scheduleForm.comida_modo === 'bloque' ? 'bg-white text-charcoal-900 shadow-2xs' : 'text-charcoal-600 hover:text-charcoal-900'">
+                        Bloque horario
+                      </button>
+                    </div>
+
+                    <Transition name="morph-label-swap" mode="out-in">
+                      <div v-if="scheduleForm.comida_modo === 'duracion'" key="area-lunch-dur" class="space-y-2">
+                        <div class="flex items-center justify-between">
+                          <span class="text-[11px] font-bold text-charcoal-700">Duración permitida</span>
+                          <span class="mono-code font-bold text-xs text-charcoal-900">{{ scheduleForm.comida_duracion_min }} min</span>
+                        </div>
+                        <div class="grid grid-cols-4 gap-1.5">
+                          <button
+                            v-for="preset in LUNCH_DURATION_PRESETS"
+                            :key="'lunch-p-' + preset"
+                            type="button"
+                            @click="setLunchDuration(preset)"
+                            class="py-1 rounded-lg text-[11px] mono-code font-bold border transition-colors cursor-pointer"
+                            :class="Number(scheduleForm.comida_duracion_min) === preset
+                              ? 'bg-[#18181B] text-white border-[#18181B]'
+                              : 'bg-white hover:bg-charcoal-50 text-charcoal-700 border-charcoal-200'">
+                            {{ preset }}m
+                          </button>
+                        </div>
+                        <input
+                          type="range"
+                          min="15"
+                          max="120"
+                          step="5"
+                          :value="scheduleForm.comida_duracion_min"
+                          @input="setLunchDuration($event.target.value)"
+                          class="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#18181B] bg-charcoal-200" />
+                      </div>
+
+                      <div v-else key="area-lunch-blk" class="space-y-2">
+                        <div class="grid grid-cols-2 gap-2">
+                          <div>
+                            <label class="block text-[10px] font-bold uppercase tracking-wider text-charcoal-400 mb-1">Inicio</label>
+                            <input
+                              v-model="scheduleForm.comida_inicio"
+                              type="time"
+                              class="w-full h-8 px-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
+                          </div>
+                          <div>
+                            <label class="block text-[10px] font-bold uppercase tracking-wider text-charcoal-400 mb-1">Fin</label>
+                            <input
+                              v-model="scheduleForm.comida_fin"
+                              type="time"
+                              class="w-full h-8 px-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
+                          </div>
+                        </div>
+                        <div class="flex items-center justify-between text-[11px]">
+                          <span class="text-charcoal-500">Duración del bloque:</span>
+                          <span
+                            class="mono-code font-bold"
+                            :class="computedBlockLunchMinutes >= 15 ? 'text-charcoal-900' : 'text-rose-600'">
+                            {{ computedBlockLunchMinutes >= 15 ? (computedBlockLunchMinutes + ' min') : 'Rango inválido' }}
+                          </span>
+                        </div>
+                      </div>
+                    </Transition>
+
+                    <div class="space-y-1">
+                      <div class="flex items-center justify-between text-[11px]">
+                        <span class="font-semibold text-charcoal-700">Tolerancia de regreso</span>
+                        <span class="mono-code font-bold text-emerald-700">+{{ scheduleForm.comida_tolerancia_min }} min</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="30"
+                        step="1"
+                        :value="scheduleForm.comida_tolerancia_min"
+                        @input="setLunchTolerance($event.target.value)"
+                        class="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#18181B] bg-charcoal-200" />
+                    </div>
+                  </div>
+                </div>
+              </Transition>
             </div>
           </div>
 
-          <!-- COLUMNA DERECHA (8 cols): MATRIZ SEMANAL COMPACTA SIN SCROLL -->
-          <div class="lg:col-span-8">
+          <!-- COLUMNA DERECHA (8 cols): MATRIZ SEMANAL EXTENDIDA A TODO EL ALTO -->
+          <div class="lg:col-span-8 flex flex-col">
             <ScheduleBlocksEditor v-model="scheduleForm.bloques" />
           </div>
 

@@ -171,15 +171,17 @@ export default {
     }
 
     watch(() => props.isOpen, (open) => {
-      if (open) {
+      if (open && props.user?.role_type !== 'ADMIN_SAAS') {
         loadQuickSettings();
         loadEmailConfig();
       }
     });
 
     onMounted(() => {
-      loadQuickSettings();
-      loadEmailConfig();
+      if (props.isOpen && props.user?.role_type !== 'ADMIN_SAAS') {
+        loadQuickSettings();
+        loadEmailConfig();
+      }
     });
 
     return {

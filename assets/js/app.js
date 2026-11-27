@@ -41,10 +41,12 @@ const App = {
     const empresaSection = ref('empresas');
 
     // Referencias a vistas activas para disparar acciones desde el Header
+    const inicioRef = ref(null);
     const relojesRef = ref(null);
     const empleadosRef = ref(null);
     const areasRef = ref(null);
     const reportesRef = ref(null);
+    const adminSaasRef = ref(null);
 
     // Estado de Sesión, Rol y Suscripción
     const currentUser = ref({
@@ -110,6 +112,9 @@ const App = {
     function setPeriod(p) {
       selectedPeriod.value = p;
       localStorage.setItem('access_period', p);
+      if (!isAdminSaas.value && isSubscriptionActive.value) {
+        fetchOverview(true);
+      }
     }
 
     const periodRecords = computed(() => {
@@ -141,6 +146,7 @@ const App = {
       total_relojes: 0,
       relojes_online: 0
     });
+    const periodStats = ref(null);
     const records = ref([]);
     const devices = ref([]);
     const employees = ref([]);
@@ -165,6 +171,7 @@ const App = {
     const notifyUnnamedEmployees = ref(true);
     let pollTimer = null;
     let lastTopRecordId = null;
+    let overviewRequestSeq = 0;
 
     const currentModuleMeta = computed(() => {
       if (isAdminSaas.value) return ADMIN_MODULES_NAV[0];
@@ -214,13 +221,17 @@ const App = {
         }
         if (Array.isArray(data.companies) && data.companies.length) {
           companies.value = data.companies;
-          const validComp = data.companies.find(c => c.id === activeCompanyId.value) || data.companies[0];
+          const validComp = data.companies.find(c => Number(c.id) === Number(activeCompanyId.value)) || data.companies[0];
           activeCompanyId.value = validComp.id;
-          if (activeBranchId.value === 0 && (validComp.sucursales || []).length > 0) {
+          const sucs = validComp.sucursales || [];
+          const hasMulti = sucs.length > 1;
+          if (activeBranchId.value === 0 && hasMulti) {
             activeBranchId.value = 0;
+          } else if (activeBranchId.value !== null && activeBranchId.value !== 0) {
+            const validSuc = sucs.find(s => Number(s.id) === Number(activeBranchId.value));
+            activeBranchId.value = validSuc ? validSuc.id : (hasMulti ? 0 : (sucs[0]?.id ?? null));
           } else {
-            const validSuc = (validComp.sucursales || []).find(s => s.id === activeBranchId.value) || (validComp.sucursales || [])[0];
-            activeBranchId.value = validSuc ? validSuc.id : null;
+            activeBranchId.value = hasMulti ? 0 : (sucs[0]?.id ?? null);
           }
         }
       } catch (e) {
@@ -230,16 +241,23 @@ const App = {
 
     async function fetchOverview(silent = true) {
       if (isAdminSaas.value || !isSubscriptionActive.value) return;
+      const reqSeq = ++overviewRequestSeq;
+      const reqCompanyId = activeCompanyId.value;
+      const reqBranchId = activeBranchId.value;
       try {
         const q = new URLSearchParams();
-        if (activeCompanyId.value) q.set('empresa_id', String(activeCompanyId.value));
-        if (activeBranchId.value !== null && activeBranchId.value !== undefined) {
-          q.set('sucursal_id', String(activeBranchId.value));
+        if (reqCompanyId) q.set('empresa_id', String(reqCompanyId));
+        if (reqBranchId !== null && reqBranchId !== undefined) {
+          q.set('sucursal_id', String(reqBranchId));
         }
+        q.set('period', selectedPeriod.value || '14d');
 
         const res = await fetch(`/api/dashboard/overview?${q.toString()}`);
         if (!res.ok) return;
         const data = await res.json();
+
+        // Ignorar respuestas obsoletas si el usuario cambió de empresa/sucursal/periodo mientras esta petición viajaba
+        if (reqSeq !== overviewRequestSeq) return;
 
         if (Array.isArray(data.companies)) {
           companies.value = data.companies;
@@ -254,6 +272,7 @@ const App = {
         }
 
         if (data.summary) summary.value = data.summary;
+        periodStats.value = data.period_stats || null;
         if (data.subscription && currentUser.value) {
           currentUser.value = { ...currentUser.value, subscription: data.subscription };
         }
@@ -311,10 +330,12 @@ const App = {
     async function selectCompanyScope({ empresaId, sucursalId }) {
       activeCompanyId.value = empresaId;
       localStorage.setItem('access_company_id', String(empresaId));
-      const comp = companies.value.find(c => c.id === empresaId);
+      const comp = companies.value.find(c => Number(c.id) === Number(empresaId));
+      const sucs = comp?.sucursales || [];
+      const hasMulti = sucs.length > 1;
       const branchId = (sucursalId === 0)
         ? 0
-        : (sucursalId || (comp?.sucursales?.[0]?.id) || null);
+        : (sucursalId || (hasMulti ? 0 : (sucs[0]?.id || null)));
       activeBranchId.value = branchId;
       if (branchId !== null && branchId !== undefined) {
         localStorage.setItem('access_branch_id', String(branchId));
@@ -359,7 +380,7 @@ const App = {
         rows.push([
           r.id,
           `"${activeCompany.value.nombre}"`,
-          `"${activeBranch.value.nombre}"`,
+          `"${r.sucursal_nombre || activeBranch.value.nombre}"`,
           r.serial_no || '',
           r.codigo_empleado,
           `"${(r.nombre || '').replace(/"/g, '""')}"`,
@@ -439,11 +460,25 @@ const App = {
             areasRef.value.openNewArea();
           }
         });
+      } else if (actionType === 'home-send-email') {
+        navigateTo('inicio');
+        nextTick(() => {
+          if (inicioRef.value && inicioRef.value.openPeriodEmailModal) {
+            inicioRef.value.openPeriodEmailModal();
+          }
+        });
       } else if (actionType === 'report-send-email') {
         navigateTo('reportes');
         nextTick(() => {
           if (reportesRef.value && reportesRef.value.openSendEmailModal) {
             reportesRef.value.openSendEmailModal();
+          }
+        });
+      } else if (actionType === 'report-export-contpaqi') {
+        navigateTo('reportes');
+        nextTick(() => {
+          if (reportesRef.value && reportesRef.value.openContpaqiModal) {
+            reportesRef.value.openContpaqiModal();
           }
         });
       } else if (actionType === 'report-smtp-config') {
@@ -453,6 +488,12 @@ const App = {
             reportesRef.value.isConfigModalOpen = true;
           }
         });
+      } else if (actionType === 'admin-email-tests') {
+        adminSaasRef.value?.openEmailTemplatesTestModal?.();
+      } else if (actionType === 'admin-smtp-config') {
+        adminSaasRef.value?.openSystemEmailModal?.();
+      } else if (actionType === 'admin-new-user') {
+        adminSaasRef.value?.openCreateUserModal?.();
       }
     }
 
@@ -512,6 +553,7 @@ const App = {
       selectCompanyScope,
       handleRefreshCompanies,
       summary,
+      periodStats,
       records,
       periodRecords,
       selectedPeriod,
@@ -527,6 +569,7 @@ const App = {
       toast,
       currentUser,
       isAdminSaas,
+      adminSaasRef,
       isSubscriptionActive,
       currentModuleMeta,
       primaryClock,
@@ -538,6 +581,7 @@ const App = {
       exportRecordsCsv,
       openConfigModal,
       onUpdateUser,
+      inicioRef,
       relojesRef,
       empleadosRef,
       areasRef,
@@ -549,7 +593,7 @@ const App = {
       
       <!-- Top Header with Dynamic Island -->
       <AppHeader
-        :title="isAdminSaas ? 'Consola Administrador SaaS' : currentModuleMeta.title"
+        :title="isAdminSaas ? 'Inicio' : currentModuleMeta.title"
         :branches="devices"
         :selected-branch-id="activeBranch.id"
         :active-module="activeModule"
@@ -594,6 +638,7 @@ const App = {
           <!-- 1. ROL ADMINISTRADOR SAAS: GESTIÓN EXCLUSIVA DE USUARIOS Y SUSCRIPCIONES -->
           <ViewAdminSaas
             v-if="isAdminSaas"
+            ref="adminSaasRef"
             @toast="onToast"
           />
 
@@ -637,23 +682,36 @@ const App = {
           <template v-else>
             <ViewInicio
               v-if="activeModule === 'inicio'"
+              ref="inicioRef"
               :summary="summary"
+              :period-stats="periodStats"
               :recent-records="periodRecords"
               :devices="devices"
               :employees="employees"
               :areas="areas"
+              :branches="activeCompanyBranches"
+              :empresa-id="activeCompany.id"
+              :sucursal-id="activeBranch.id"
+              :company-name="activeCompany.nombre"
+              :branch-name="activeBranch.nombre"
               :period="selectedPeriod"
               :is-syncing="isSyncing"
               :user="currentUser"
               @navigate="navigateTo"
               @sync-clock="refreshDashboard"
+              @toast="onToast"
             />
 
             <ViewMonitor
               v-else-if="activeModule === 'monitor'"
-              :records="periodRecords"
+              :records="records"
               :summary="summary"
               :employees="companyEmployees"
+              :devices="devices"
+              :areas="companyAreas"
+              :schedules="companySchedules"
+              :branches="activeCompanyBranches"
+              :branch-name="activeBranch.nombre"
               :empresa-id="activeCompany.id"
               :sucursal-id="activeBranch.id"
               :is-syncing="isSyncing"
@@ -668,6 +726,7 @@ const App = {
               ref="relojesRef"
               :devices="devices"
               :areas="areas"
+              :branches="activeCompanyBranches"
               :empresa-id="activeCompany.id"
               :sucursal-id="activeBranch.id"
               :subscription="currentUser.subscription"
@@ -763,6 +822,7 @@ const App = {
 
       <!-- System Configuration Modal -->
       <ModalConfig
+        v-if="!isAdminSaas"
         :is-open="isConfigModalOpen"
         :initial-section="configInitialSection"
         :user="currentUser"

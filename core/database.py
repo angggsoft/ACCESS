@@ -9,6 +9,7 @@ import json
 import datetime
 import hashlib
 import hmac
+import re
 import secrets
 import struct
 import time
@@ -295,26 +296,525 @@ def _build_user_dict(row: Any, conn: DualConnection) -> Dict[str, Any]:
     }
 
 
-def authenticate_user(identifier: str, password: str) -> Optional[Dict[str, Any]]:
-    """Valida credenciales contra la base de datos."""
+def authenticate_user_detailed(identifier: str, password: str) -> Dict[str, Any]:
+    """Valida credenciales contra la base de datos e informa motivo de bloqueo si aplica."""
     clean_id = (identifier or "").strip().lower()
     if not clean_id or not password:
-        return None
+        return {"ok": False, "reason": "invalid_credentials"}
     conn = get_conn()
     row = conn.execute("""
-        SELECT id, username, email, password_hash, nombre, rol, rol_sistema, turno, nodo, activo
+        SELECT id, username, email, password_hash, nombre, rol, rol_sistema, turno, nodo, activo,
+               estado_aprobacion, empresa_solicitada, email_verificado
         FROM usuarios_sistema
         WHERE LOWER(email) = ? OR LOWER(username) = ?
     """, (clean_id, clean_id)).fetchone()
-    if not row or not row["activo"]:
+    if not row or not verify_password(password, row["password_hash"]):
         conn.close()
-        return None
-    if verify_password(password, row["password_hash"]):
-        user_dict = _build_user_dict(row, conn)
+        return {"ok": False, "reason": "invalid_credentials"}
+
+    keys = row.keys() if hasattr(row, "keys") else []
+    estado_aprob = ((row["estado_aprobacion"] if "estado_aprobacion" in keys else None) or "APROBADO").upper()
+    email_verificado = bool(row["email_verificado"]) if "email_verificado" in keys and row["email_verificado"] is not None else True
+    if not email_verificado and estado_aprob == "PENDIENTE":
         conn.close()
-        return user_dict
+        return {
+            "ok": False,
+            "reason": "email_unverified",
+            "detail": "Debes verificar tu correo electrónico con el código de 6 dígitos antes de continuar."
+        }
+    if estado_aprob == "PENDIENTE":
+        conn.close()
+        return {
+            "ok": False,
+            "reason": "pending_approval",
+            "detail": "Tu cuenta está pendiente de aprobación por el administrador. Recibirás un correo cuando tu acceso sea autorizado."
+        }
+    if estado_aprob == "RECHAZADO":
+        conn.close()
+        return {
+            "ok": False,
+            "reason": "rejected",
+            "detail": "Tu solicitud de registro no fue aprobada. Contacta al administrador para más información."
+        }
+    if not row["activo"]:
+        conn.close()
+        return {
+            "ok": False,
+            "reason": "inactive",
+            "detail": "Tu cuenta se encuentra desactivada. Contacta al administrador."
+        }
+
+    user_dict = _build_user_dict(row, conn)
     conn.close()
-    return None
+    return {"ok": True, "user": user_dict}
+
+
+def authenticate_user(identifier: str, password: str) -> Optional[Dict[str, Any]]:
+    """Valida credenciales contra la base de datos."""
+    res = authenticate_user_detailed(identifier, password)
+    return res["user"] if res.get("ok") else None
+
+
+def mask_email(email: str) -> str:
+    """Enmascara un correo electrónico manteniendo visible el dominio."""
+    clean = (email or "").strip()
+    if "@" not in clean:
+        return clean
+    local, domain = clean.split("@", 1)
+    if len(local) <= 2:
+        masked_local = local[:1] + "***"
+    else:
+        masked_local = local[:2] + "***" + local[-1:]
+    return f"{masked_local}@{domain}"
+
+
+def _hash_reset_code(user_id: int, code: str) -> str:
+    return hashlib.sha256(f"{config.SECRET_KEY}:{user_id}:{code}".encode("utf-8")).hexdigest()
+
+
+def register_pending_user(
+    nombre: str,
+    email: str,
+    password: str,
+    empresa_solicitada: str = "",
+    rol: str = "Recursos Humanos"
+) -> Dict[str, Any]:
+    """Registra una cuenta CLIENTE_RH en estado PENDIENTE de aprobación por el administrador."""
+    clean_nombre = (nombre or "").strip()
+    clean_email = (email or "").strip().lower()
+    clean_empresa = (empresa_solicitada or "").strip()
+    clean_rol = (rol or "Recursos Humanos").strip() or "Recursos Humanos"
+    raw_pwd = password or ""
+
+    if not clean_nombre:
+        return {"ok": False, "code": "validation", "error": "Ingresa tu nombre completo."}
+    if "@" not in clean_email or "." not in clean_email.split("@")[-1]:
+        return {"ok": False, "code": "validation", "error": "Ingresa un correo electrónico válido."}
+    if len(raw_pwd) < 6:
+        return {"ok": False, "code": "validation", "error": "La contraseña debe tener al menos 6 caracteres."}
+
+    conn = get_conn()
+    cur = conn.cursor()
+    dup = cur.execute(
+        "SELECT id, username, estado_aprobacion, email_verificado FROM usuarios_sistema WHERE LOWER(email) = ?",
+        (clean_email,)
+    ).fetchone()
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if dup:
+        keys = dup.keys() if hasattr(dup, "keys") else []
+        est = ((dup["estado_aprobacion"] if "estado_aprobacion" in keys else None) or "APROBADO").upper()
+        verif = bool(dup["email_verificado"]) if "email_verificado" in keys and dup["email_verificado"] is not None else True
+        if est == "PENDIENTE" and not verif:
+            # Permitir reintentar registro si aún no verificó su correo
+            cur.execute("""
+                UPDATE usuarios_sistema
+                SET nombre = ?, password_hash = ?, rol = ?, empresa_solicitada = ?
+                WHERE id = ?
+            """, (clean_nombre, hash_password(raw_pwd), clean_rol, clean_empresa, dup["id"]))
+            conn.commit()
+            conn.close()
+            return {
+                "ok": True,
+                "user": {
+                    "id": dup["id"],
+                    "nombre": clean_nombre,
+                    "email": clean_email,
+                    "username": dup["username"],
+                    "empresa_solicitada": clean_empresa,
+                    "created_at": now_str
+                }
+            }
+        conn.close()
+        if est == "PENDIENTE":
+            return {
+                "ok": False,
+                "code": "already_pending",
+                "error": "Ya existe una solicitud pendiente con este correo. Espera la aprobación del administrador."
+            }
+        return {
+            "ok": False,
+            "code": "duplicate",
+            "error": "Ya existe una cuenta registrada con este correo electrónico."
+        }
+
+    base_user = re.sub(r"[^a-z0-9._]", "", clean_email.split("@")[0])[:24] or "usuario"
+    username = base_user
+    if cur.execute("SELECT id FROM usuarios_sistema WHERE LOWER(username) = ?", (username,)).fetchone():
+        username = f"{base_user[:18]}_{secrets.token_hex(2)}"
+        while cur.execute("SELECT id FROM usuarios_sistema WHERE LOWER(username) = ?", (username,)).fetchone():
+            username = f"{base_user[:16]}_{secrets.token_hex(3)}"
+
+    cur.execute("""
+        INSERT INTO usuarios_sistema (
+            username, email, password_hash, nombre, rol, rol_sistema, turno, nodo,
+            activo, estado_aprobacion, empresa_solicitada, email_verificado
+        )
+        VALUES (?, ?, ?, ?, ?, 'CLIENTE_RH', 'Oficina RH', 'Cloud • Multiempresa', 0, 'PENDIENTE', ?, 0)
+    """, (username, clean_email, hash_password(raw_pwd), clean_nombre, clean_rol, clean_empresa))
+    new_user_id = cur.lastrowid
+
+    today_str = datetime.date.today().strftime("%Y-%m-%d")
+    cur.execute("""
+        INSERT INTO suscripciones (user_id, plan, estado, fecha_inicio, fecha_vencimiento, max_empresas, max_relojes, notas)
+        VALUES (?, 'MENSUAL', 'PENDIENTE', ?, ?, 5, 1, 'Solicitud de registro web pendiente de aprobación')
+    """, (new_user_id, today_str, today_str))
+
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "user": {
+            "id": new_user_id,
+            "nombre": clean_nombre,
+            "email": clean_email,
+            "username": username,
+            "empresa_solicitada": clean_empresa,
+            "created_at": now_str
+        }
+    }
+
+
+def create_registration_verification_code(
+    email: str,
+    expires_minutes: int = 10,
+    cooldown_seconds: int = 45
+) -> Dict[str, Any]:
+    """Genera un código dinámico de 6 dígitos para verificar el correo tras el registro."""
+    clean_email = (email or "").strip().lower()
+    if not clean_email or "@" not in clean_email:
+        return {"ok": False, "status_code": 400, "error": "Ingresa un correo electrónico válido."}
+
+    conn = get_conn()
+    cur = conn.cursor()
+    row = cur.execute("""
+        SELECT id, nombre, email, estado_aprobacion, email_verificado
+        FROM usuarios_sistema
+        WHERE LOWER(email) = ?
+    """, (clean_email,)).fetchone()
+    if not row:
+        conn.close()
+        return {"ok": False, "status_code": 404, "error": "No encontramos una solicitud de registro con ese correo."}
+
+    keys = row.keys() if hasattr(row, "keys") else []
+    verif = bool(row["email_verificado"]) if "email_verificado" in keys and row["email_verificado"] is not None else True
+    if verif:
+        conn.close()
+        return {"ok": False, "status_code": 400, "error": "Este correo ya fue verificado."}
+
+    now = datetime.datetime.now()
+    latest = cur.execute("""
+        SELECT id, created_at
+        FROM password_reset_codes
+        WHERE user_id = ? AND used = 0 AND COALESCE(purpose, 'PASSWORD_RESET') = 'EMAIL_VERIFY'
+        ORDER BY id DESC
+        LIMIT 1
+    """, (row["id"],)).fetchone()
+    if latest and latest["created_at"]:
+        try:
+            created_dt = datetime.datetime.strptime(str(latest["created_at"])[:19], "%Y-%m-%d %H:%M:%S")
+            elapsed = (now - created_dt).total_seconds()
+            if 0 <= elapsed < cooldown_seconds:
+                remaining = int(cooldown_seconds - elapsed) + 1
+                conn.close()
+                return {
+                    "ok": False,
+                    "status_code": 429,
+                    "retry_after": remaining,
+                    "error": f"Espera {remaining} segundos antes de solicitar un nuevo código."
+                }
+        except Exception:
+            pass
+
+    cur.execute(
+        "UPDATE password_reset_codes SET used = 1 WHERE user_id = ? AND used = 0 AND COALESCE(purpose, 'PASSWORD_RESET') = 'EMAIL_VERIFY'",
+        (row["id"],)
+    )
+    code = f"{secrets.randbelow(1000000):06d}"
+    expires_at = (now + datetime.timedelta(minutes=expires_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    cur.execute("""
+        INSERT INTO password_reset_codes (user_id, email, code_hash, attempts, max_attempts, used, expires_at, created_at, purpose)
+        VALUES (?, ?, ?, 0, 5, 0, ?, ?, 'EMAIL_VERIFY')
+    """, (row["id"], row["email"], _hash_reset_code(row["id"], code), expires_at, now_str))
+    conn.commit()
+    conn.close()
+
+    return {
+        "ok": True,
+        "user_id": row["id"],
+        "nombre": row["nombre"],
+        "email": row["email"],
+        "masked_email": mask_email(row["email"]),
+        "code": code,
+        "expires_minutes": expires_minutes
+    }
+
+
+def verify_registration_email_code(email: str, code: str) -> Dict[str, Any]:
+    """Verifica el código de 6 dígitos del registro y marca el correo como verificado."""
+    clean_email = (email or "").strip().lower()
+    clean_code = re.sub(r"\s+", "", str(code or ""))
+    if not clean_email or "@" not in clean_email:
+        return {"ok": False, "error": "Correo electrónico inválido."}
+    if not re.fullmatch(r"\d{6}", clean_code):
+        return {"ok": False, "error": "Ingresa el código de 6 dígitos enviado a tu correo."}
+
+    conn = get_conn()
+    cur = conn.cursor()
+    user = cur.execute("""
+        SELECT id, nombre, email, empresa_solicitada, email_verificado, created_at
+        FROM usuarios_sistema
+        WHERE LOWER(email) = ?
+    """, (clean_email,)).fetchone()
+    if not user:
+        conn.close()
+        return {"ok": False, "error": "No encontramos una solicitud de registro con ese correo."}
+
+    keys = user.keys() if hasattr(user, "keys") else []
+    verif = bool(user["email_verificado"]) if "email_verificado" in keys and user["email_verificado"] is not None else True
+    if verif:
+        conn.close()
+        return {
+            "ok": True,
+            "already_verified": True,
+            "user": {
+                "id": user["id"],
+                "nombre": user["nombre"],
+                "email": user["email"],
+                "empresa_solicitada": user["empresa_solicitada"] or "",
+                "created_at": str(user["created_at"] or "")[:19]
+            }
+        }
+
+    row = cur.execute("""
+        SELECT id, code_hash, attempts, max_attempts, expires_at
+        FROM password_reset_codes
+        WHERE user_id = ? AND used = 0 AND COALESCE(purpose, 'PASSWORD_RESET') = 'EMAIL_VERIFY'
+        ORDER BY id DESC
+        LIMIT 1
+    """, (user["id"],)).fetchone()
+    if not row:
+        conn.close()
+        return {"ok": False, "error": "No hay un código activo. Solicita uno nuevo."}
+
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if str(row["expires_at"]) <= now_str:
+        cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+        conn.close()
+        return {"ok": False, "error": "El código ha expirado. Solicita un nuevo código de verificación."}
+
+    attempts = int(row["attempts"] or 0)
+    max_attempts = int(row["max_attempts"] or 5)
+    if attempts >= max_attempts:
+        cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+        conn.close()
+        return {"ok": False, "error": "Demasiados intentos fallidos. Solicita un nuevo código."}
+
+    expected_hash = _hash_reset_code(user["id"], clean_code)
+    if not secrets.compare_digest(expected_hash, str(row["code_hash"] or "")):
+        next_attempts = attempts + 1
+        if next_attempts >= max_attempts:
+            cur.execute("UPDATE password_reset_codes SET attempts = ?, used = 1 WHERE id = ?", (next_attempts, row["id"]))
+            conn.commit()
+            conn.close()
+            return {"ok": False, "error": "Demasiados intentos fallidos. Solicita un nuevo código."}
+        cur.execute("UPDATE password_reset_codes SET attempts = ? WHERE id = ?", (next_attempts, row["id"]))
+        conn.commit()
+        conn.close()
+        return {"ok": False, "error": "Código incorrecto. Verifica los 6 dígitos enviados a tu correo."}
+
+    cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
+    cur.execute("UPDATE usuarios_sistema SET email_verificado = 1 WHERE id = ?", (user["id"],))
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "already_verified": False,
+        "user": {
+            "id": user["id"],
+            "nombre": user["nombre"],
+            "email": user["email"],
+            "empresa_solicitada": user["empresa_solicitada"] or "",
+            "created_at": str(user["created_at"] or "")[:19]
+        }
+    }
+
+
+def create_password_reset_code(
+    identifier: str,
+    expires_minutes: int = 10,
+    cooldown_seconds: int = 60
+) -> Dict[str, Any]:
+    """Genera un código dinámico de 6 dígitos para recuperar contraseña."""
+    clean_id = (identifier or "").strip().lower()
+    if not clean_id:
+        return {"ok": False, "status_code": 400, "error": "Ingresa tu usuario o correo electrónico."}
+
+    conn = get_conn()
+    cur = conn.cursor()
+    row = cur.execute("""
+        SELECT id, username, email, nombre, activo, estado_aprobacion
+        FROM usuarios_sistema
+        WHERE LOWER(email) = ? OR LOWER(username) = ?
+    """, (clean_id, clean_id)).fetchone()
+
+    if not row:
+        conn.close()
+        return {"ok": False, "status_code": 404, "error": "No encontramos una cuenta asociada a ese correo o usuario."}
+
+    keys = row.keys() if hasattr(row, "keys") else []
+    estado_aprob = ((row["estado_aprobacion"] if "estado_aprobacion" in keys else None) or "APROBADO").upper()
+    email_verificado = bool(row["email_verificado"]) if "email_verificado" in keys and row["email_verificado"] is not None else True
+    if not email_verificado and estado_aprob == "PENDIENTE":
+        conn.close()
+        return {
+            "ok": False,
+            "reason": "email_unverified",
+            "detail": "Debes verificar tu correo electrónico con el código de 6 dígitos antes de continuar."
+        }
+    if estado_aprob == "PENDIENTE":
+        conn.close()
+        return {"ok": False, "status_code": 403, "error": "Tu cuenta aún está pendiente de aprobación por el administrador."}
+    if estado_aprob == "RECHAZADO":
+        conn.close()
+        return {"ok": False, "status_code": 403, "error": "Tu solicitud de registro no fue aprobada. Contacta al administrador."}
+    if not row["activo"]:
+        conn.close()
+        return {"ok": False, "status_code": 403, "error": "Esta cuenta se encuentra desactivada. Contacta al administrador."}
+
+    now = datetime.datetime.now()
+    latest = cur.execute("""
+        SELECT id, created_at
+        FROM password_reset_codes
+        WHERE user_id = ? AND used = 0
+        ORDER BY id DESC
+        LIMIT 1
+    """, (row["id"],)).fetchone()
+    if latest and latest["created_at"]:
+        try:
+            created_dt = datetime.datetime.strptime(str(latest["created_at"])[:19], "%Y-%m-%d %H:%M:%S")
+            elapsed = (now - created_dt).total_seconds()
+            if 0 <= elapsed < cooldown_seconds:
+                remaining = int(cooldown_seconds - elapsed) + 1
+                conn.close()
+                return {
+                    "ok": False,
+                    "status_code": 429,
+                    "retry_after": remaining,
+                    "error": f"Espera {remaining} segundos antes de solicitar un nuevo código."
+                }
+        except Exception:
+            pass
+
+    cur.execute("UPDATE password_reset_codes SET used = 1 WHERE user_id = ? AND used = 0", (row["id"],))
+    code = f"{secrets.randbelow(1000000):06d}"
+    expires_at = (now + datetime.timedelta(minutes=expires_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    cur.execute("""
+        INSERT INTO password_reset_codes (user_id, email, code_hash, attempts, max_attempts, used, expires_at, created_at)
+        VALUES (?, ?, ?, 0, 5, 0, ?, ?)
+    """, (row["id"], row["email"], _hash_reset_code(row["id"], code), expires_at, now_str))
+    conn.commit()
+    conn.close()
+
+    return {
+        "ok": True,
+        "user_id": row["id"],
+        "nombre": row["nombre"],
+        "email": row["email"],
+        "masked_email": mask_email(row["email"]),
+        "code": code,
+        "expires_minutes": expires_minutes
+    }
+
+
+def verify_password_reset_code(identifier: str, code: str, consume: bool = False) -> Dict[str, Any]:
+    """Verifica el código de 6 dígitos para recuperación de contraseña."""
+    clean_id = (identifier or "").strip().lower()
+    clean_code = re.sub(r"\s+", "", str(code or ""))
+    if not clean_id:
+        return {"ok": False, "error": "Ingresa tu usuario o correo electrónico."}
+    if not re.fullmatch(r"\d{6}", clean_code):
+        return {"ok": False, "error": "Ingresa el código de 6 dígitos enviado a tu correo."}
+
+    conn = get_conn()
+    cur = conn.cursor()
+    user = cur.execute("""
+        SELECT id, email
+        FROM usuarios_sistema
+        WHERE LOWER(email) = ? OR LOWER(username) = ?
+    """, (clean_id, clean_id)).fetchone()
+    if not user:
+        conn.close()
+        return {"ok": False, "error": "No encontramos una cuenta asociada a ese correo o usuario."}
+
+    row = cur.execute("""
+        SELECT id, code_hash, attempts, max_attempts, expires_at
+        FROM password_reset_codes
+        WHERE user_id = ? AND used = 0
+        ORDER BY id DESC
+        LIMIT 1
+    """, (user["id"],)).fetchone()
+    if not row:
+        conn.close()
+        return {"ok": False, "error": "No hay un código activo. Solicita uno nuevo."}
+
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if str(row["expires_at"]) <= now_str:
+        cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+        conn.close()
+        return {"ok": False, "error": "El código ha expirado. Solicita un nuevo código de verificación."}
+
+    attempts = int(row["attempts"] or 0)
+    max_attempts = int(row["max_attempts"] or 5)
+    if attempts >= max_attempts:
+        cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+        conn.close()
+        return {"ok": False, "error": "Demasiados intentos fallidos. Solicita un nuevo código."}
+
+    expected_hash = _hash_reset_code(user["id"], clean_code)
+    if not secrets.compare_digest(expected_hash, str(row["code_hash"] or "")):
+        next_attempts = attempts + 1
+        if next_attempts >= max_attempts:
+            cur.execute("UPDATE password_reset_codes SET attempts = ?, used = 1 WHERE id = ?", (next_attempts, row["id"]))
+            conn.commit()
+            conn.close()
+            return {"ok": False, "error": "Demasiados intentos fallidos. Solicita un nuevo código."}
+        cur.execute("UPDATE password_reset_codes SET attempts = ? WHERE id = ?", (next_attempts, row["id"]))
+        conn.commit()
+        conn.close()
+        return {"ok": False, "error": "Código incorrecto. Verifica los 6 dígitos enviados a tu correo."}
+
+    if consume:
+        cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+
+    conn.close()
+    return {"ok": True, "user_id": user["id"], "email": user["email"], "reset_id": row["id"]}
+
+
+def reset_password_with_code(identifier: str, code: str, new_password: str) -> Dict[str, Any]:
+    """Actualiza la contraseña tras validar el código de 6 dígitos e invalida sesiones previas."""
+    pwd = new_password or ""
+    if len(pwd) < 6:
+        return {"ok": False, "error": "La nueva contraseña debe tener al menos 6 caracteres."}
+
+    verified = verify_password_reset_code(identifier, code, consume=True)
+    if not verified.get("ok"):
+        return verified
+
+    user_id = verified["user_id"]
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("UPDATE usuarios_sistema SET password_hash = ? WHERE id = ?", (hash_password(pwd), user_id))
+    cur.execute("DELETE FROM sesiones_usuario WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "email": verified["email"]}
 
 
 def create_user_session(user_id: int, username: str, duration_hours: int = 24) -> str:
@@ -404,7 +904,97 @@ def _format_hours_compact(hours_val: float) -> str:
     return txt[:-2] if txt.endswith(".0") else txt
 
 
-def format_schedule_summary(bloques: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _extract_comida_config(row_or_dict: Any) -> Dict[str, Any]:
+    """Normaliza la configuración de horario de comida de un horario o diccionario."""
+    if not row_or_dict:
+        return {
+            "comida_activa": False,
+            "comida_modo": "duracion",
+            "comida_inicio": "14:00",
+            "comida_fin": "15:00",
+            "comida_duracion_min": 60,
+            "comida_tolerancia_min": 10,
+            "comida_resumen": ""
+        }
+
+    if isinstance(row_or_dict, dict):
+        get_val = row_or_dict.get
+    else:
+        keys = set(row_or_dict.keys()) if hasattr(row_or_dict, "keys") else set()
+        def get_val(k, default=None):
+            return row_or_dict[k] if k in keys else default
+
+    raw_active = get_val("comida_activa", 0)
+    comida_activa = bool(int(raw_active or 0)) if isinstance(raw_active, (int, float, str)) and str(raw_active).isdigit() else bool(raw_active)
+
+    raw_modo = str(get_val("comida_modo", "duracion") or "duracion").strip().lower()
+    comida_modo = "bloque" if raw_modo == "bloque" else "duracion"
+
+    t_ini = _parse_hhmm(get_val("comida_inicio", "14:00")) or datetime.time(14, 0)
+    t_fin = _parse_hhmm(get_val("comida_fin", "15:00")) or datetime.time(15, 0)
+    comida_inicio = t_ini.strftime("%H:%M")
+    comida_fin = t_fin.strftime("%H:%M")
+
+    raw_dur = get_val("comida_duracion_min", 60)
+    try:
+        comida_duracion_min = max(15, int(raw_dur if raw_dur is not None and str(raw_dur).strip() != "" else 60))
+    except Exception:
+        comida_duracion_min = 60
+
+    if comida_modo == "bloque" and t_ini < t_fin:
+        ref_day = datetime.date(2026, 1, 5)
+        diff_min = int((datetime.datetime.combine(ref_day, t_fin) - datetime.datetime.combine(ref_day, t_ini)).total_seconds() // 60)
+        if diff_min > 0:
+            comida_duracion_min = diff_min
+
+    raw_tol = get_val("comida_tolerancia_min", 10)
+    try:
+        comida_tolerancia_min = max(0, int(raw_tol if raw_tol is not None and str(raw_tol).strip() != "" else 10))
+    except Exception:
+        comida_tolerancia_min = 10
+
+    if not comida_activa:
+        resumen = ""
+    elif comida_modo == "bloque":
+        resumen = f"{comida_inicio} - {comida_fin} ({comida_duracion_min} min)"
+    else:
+        resumen = f"{comida_duracion_min} min (+{comida_tolerancia_min}m tol.)"
+
+    return {
+        "comida_activa": comida_activa,
+        "comida_modo": comida_modo,
+        "comida_inicio": comida_inicio,
+        "comida_fin": comida_fin,
+        "comida_duracion_min": comida_duracion_min,
+        "comida_tolerancia_min": comida_tolerancia_min,
+        "comida_resumen": resumen
+    }
+
+
+def _does_lunch_apply_to_block(
+    t_in: datetime.time,
+    t_out: datetime.time,
+    comida_cfg: Optional[Dict[str, Any]]
+) -> bool:
+    """Determina si el bloque horario laboral contempla horario de comida."""
+    if not comida_cfg or not comida_cfg.get("comida_activa"):
+        return False
+    ref_day = datetime.date(2026, 1, 5)
+    block_sec = (datetime.datetime.combine(ref_day, t_out) - datetime.datetime.combine(ref_day, t_in)).total_seconds()
+    dur_min = int(comida_cfg.get("comida_duracion_min") or 60)
+    if comida_cfg.get("comida_modo") == "bloque":
+        t_c_ini = _parse_hhmm(comida_cfg.get("comida_inicio"))
+        t_c_fin = _parse_hhmm(comida_cfg.get("comida_fin"))
+        if not t_c_ini or not t_c_fin or t_c_ini >= t_c_fin:
+            return False
+        return t_in < t_c_ini and t_c_fin < t_out
+    return block_sec >= 5 * 3600 and block_sec > dur_min * 60
+
+
+def format_schedule_summary(
+    bloques: List[Dict[str, Any]],
+    comida_cfg: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     """Calcula bloques por día, días laborales, horas semanales y resúmenes legibles."""
     bloques_por_dia: Dict[int, List[Dict[str, Any]]] = {}
     ref_day = datetime.date(2026, 1, 5)
@@ -418,7 +1008,6 @@ def format_schedule_summary(bloques: List[Dict[str, Any]]) -> Dict[str, Any]:
             continue
         ent_str = t_in.strftime("%H:%M")
         sal_str = t_out.strftime("%H:%M")
-        total_sec += max(0.0, (datetime.datetime.combine(ref_day, t_out) - datetime.datetime.combine(ref_day, t_in)).total_seconds())
         bloques_por_dia.setdefault(day_num, []).append({
             "dia_semana": day_num,
             "orden_bloque": int(b.get("orden_bloque") or (len(bloques_por_dia.get(day_num, [])) + 1)),
@@ -431,6 +1020,19 @@ def format_schedule_summary(bloques: List[Dict[str, Any]]) -> Dict[str, Any]:
         bloques_por_dia[d_num].sort(key=lambda x: (x["hora_entrada"], x["orden_bloque"]))
         for idx, blk in enumerate(bloques_por_dia[d_num], start=1):
             blk["orden_bloque"] = idx
+        day_sec = 0.0
+        for blk in bloques_por_dia[d_num]:
+            t_in = _parse_hhmm(blk["hora_entrada"])
+            t_out = _parse_hhmm(blk["hora_salida"])
+            if t_in and t_out:
+                day_sec += max(0.0, (datetime.datetime.combine(ref_day, t_out) - datetime.datetime.combine(ref_day, t_in)).total_seconds())
+        if len(bloques_por_dia[d_num]) == 1 and comida_cfg and comida_cfg.get("comida_activa"):
+            b0 = bloques_por_dia[d_num][0]
+            t_in = _parse_hhmm(b0["hora_entrada"])
+            t_out = _parse_hhmm(b0["hora_salida"])
+            if t_in and t_out and _does_lunch_apply_to_block(t_in, t_out, comida_cfg):
+                day_sec = max(0.0, day_sec - int(comida_cfg.get("comida_duracion_min") or 60) * 60.0)
+        total_sec += day_sec
 
     dias_laborales = sorted(bloques_por_dia.keys())
     dias_laborales_str = ",".join(str(d) for d in dias_laborales)
@@ -482,6 +1084,23 @@ def format_schedule_summary(bloques: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def clean_turno_label(raw_turno: Any, sched: Optional[Dict[str, Any]] = None) -> str:
+    """Devuelve únicamente el nombre del turno/horario, sin rangos de horas ni sufijos entre paréntesis."""
+    if sched:
+        if sched.get("origen") == "PERSONALIZADO":
+            return "Personalizado"
+        if sched.get("horario_nombre"):
+            return str(sched["horario_nombre"]).strip()
+    text = str(raw_turno or "").strip()
+    cleaned = re.sub(
+        r"\s*\((?:\d{1,2}:\d{2}.*|Mixto\b.*|Horario\s+.*)$",
+        "",
+        text,
+        flags=re.IGNORECASE
+    ).strip()
+    return cleaned or "Matutino"
+
+
 def _create_default_schedule_for_area(
     cur: DualCursor,
     empresa_id: int,
@@ -529,10 +1148,10 @@ def ensure_default_schedule_for_branch(
 ) -> int:
     """
     Garantiza que exista al menos una plantilla de horario en (empresa_id, sucursal_id),
-    priorizando el horario matutino o creando 'Horario Matutino' (08:00 - 17:00, Lun-Vie).
+    priorizando el horario marcado como predeterminado (o Matutino) y creando 'Horario Matutino' si no existe ninguno.
     """
     rows = cur.execute("""
-        SELECT id, nombre
+        SELECT id, nombre, COALESCE(es_predeterminado, 0) as es_predeterminado
         FROM horarios
         WHERE empresa_id = ? AND sucursal_id = ?
           AND COALESCE(es_plantilla, 1) = 1 AND COALESCE(activo, 1) = 1
@@ -541,9 +1160,12 @@ def ensure_default_schedule_for_branch(
 
     if rows:
         for r in rows:
-            if "matutino" in str(r["nombre"] or "").lower():
+            if int(_row_get(r, "es_predeterminado", 0) or 0) == 1:
                 return int(r["id"])
-        return int(rows[0]["id"])
+        chosen = next((r for r in rows if "matutino" in str(r["nombre"] or "").lower()), rows[0])
+        chosen_id = int(chosen["id"])
+        cur.execute("UPDATE horarios SET es_predeterminado = 1 WHERE id = ?", (chosen_id,))
+        return chosen_id
 
     if default_tol is None:
         suc_row = cur.execute("SELECT tolerancia_minutos FROM sucursales WHERE id = ?", (int(sucursal_id),)).fetchone()
@@ -552,8 +1174,8 @@ def ensure_default_schedule_for_branch(
         tol_val = max(0, int(default_tol))
 
     cur.execute("""
-        INSERT INTO horarios (empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, activo)
-        VALUES (?, ?, 'Horario Matutino', 'Horario matutino estándar por defecto', ?, 1, 1)
+        INSERT INTO horarios (empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, es_predeterminado, activo)
+        VALUES (?, ?, 'Horario Matutino', 'Horario matutino estándar por defecto', ?, 1, 1, 1)
     """, (int(empresa_id), int(sucursal_id), tol_val))
     new_hid = int(cur.lastrowid)
 
@@ -695,6 +1317,25 @@ def init_db():
         );
     """)
     _ensure_column(conn, "usuarios_sistema", "rol_sistema", "TEXT DEFAULT 'CLIENTE_RH'")
+    _ensure_column(conn, "usuarios_sistema", "estado_aprobacion", "TEXT DEFAULT 'APROBADO'")
+    _ensure_column(conn, "usuarios_sistema", "empresa_solicitada", "TEXT DEFAULT ''")
+    _ensure_column(conn, "usuarios_sistema", "email_verificado", "INTEGER DEFAULT 1")
+
+    # 1b. Tabla de Códigos Dinámicos de Recuperación de Contraseña (6 dígitos)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS password_reset_codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            email TEXT NOT NULL,
+            code_hash TEXT NOT NULL,
+            attempts INTEGER DEFAULT 0,
+            max_attempts INTEGER DEFAULT 5,
+            used INTEGER DEFAULT 0,
+            expires_at TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    _ensure_column(conn, "password_reset_codes", "purpose", "TEXT DEFAULT 'PASSWORD_RESET'")
 
     # 2. Tabla de Sesiones Activas
     cur.execute("""
@@ -867,10 +1508,24 @@ def init_db():
             descripcion TEXT DEFAULT '',
             tolerancia_min INTEGER DEFAULT 10,
             es_plantilla INTEGER DEFAULT 1,
+            es_predeterminado INTEGER DEFAULT 0,
             activo INTEGER DEFAULT 1,
+            comida_activa INTEGER DEFAULT 0,
+            comida_modo TEXT DEFAULT 'duracion',
+            comida_inicio TEXT DEFAULT '14:00',
+            comida_fin TEXT DEFAULT '15:00',
+            comida_duracion_min INTEGER DEFAULT 60,
+            comida_tolerancia_min INTEGER DEFAULT 10,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
+    _ensure_column(conn, "horarios", "es_predeterminado", "INTEGER DEFAULT 0")
+    _ensure_column(conn, "horarios", "comida_activa", "INTEGER DEFAULT 0")
+    _ensure_column(conn, "horarios", "comida_modo", "TEXT DEFAULT 'duracion'")
+    _ensure_column(conn, "horarios", "comida_inicio", "TEXT DEFAULT '14:00'")
+    _ensure_column(conn, "horarios", "comida_fin", "TEXT DEFAULT '15:00'")
+    _ensure_column(conn, "horarios", "comida_duracion_min", "INTEGER DEFAULT 60")
+    _ensure_column(conn, "horarios", "comida_tolerancia_min", "INTEGER DEFAULT 10")
     cur.execute("""
         CREATE TABLE IF NOT EXISTS horario_bloques (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1005,6 +1660,15 @@ def init_db():
             WHERE id = ?
         """, (def_hid, def_sum["resumen_corto"], def_sum["dias_laborales_str"], def_tol, ba["id"]))
 
+    # Limpieza idempotente de etiquetas largas heredadas en turno (ej. "TI (Mixto (...))", "Matutino (08:00 - 17:00)")
+    legacy_turnos = cur.execute(
+        "SELECT id, turno FROM empleados WHERE turno LIKE '% (%:%' OR turno LIKE '% (Mixto%' OR turno LIKE '% (Horario %'"
+    ).fetchall()
+    for lt in legacy_turnos:
+        clean_turno = clean_turno_label(lt["turno"])
+        if clean_turno and clean_turno != lt["turno"]:
+            cur.execute("UPDATE empleados SET turno = ? WHERE id = ?", (clean_turno, lt["id"]))
+
     # 10. Tabla de Checadas
     cur.execute("""
         CREATE TABLE IF NOT EXISTS checadas (
@@ -1024,6 +1688,7 @@ def init_db():
             es_rebote INTEGER DEFAULT 0,
             es_manual INTEGER DEFAULT 0,
             nota_incidencia TEXT DEFAULT '',
+            foto_captura TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
@@ -1035,6 +1700,7 @@ def init_db():
     _ensure_column(conn, "checadas", "reloj_nombre", "TEXT DEFAULT 'Terminal Principal'")
     _ensure_column(conn, "checadas", "es_manual", "INTEGER DEFAULT 0")
     _ensure_column(conn, "checadas", "nota_incidencia", "TEXT DEFAULT ''")
+    _ensure_column(conn, "checadas", "foto_captura", "TEXT DEFAULT ''")
 
     # Consolidación idempotente: empleados únicos por (empresa_id, codigo_empleado) con sucursal_id como Sucursal Base
     cur.execute("UPDATE empleados SET codigo_empleado = TRIM(codigo_empleado) WHERE codigo_empleado != TRIM(codigo_empleado)")
@@ -1447,14 +2113,18 @@ def admin_list_users_and_subscriptions() -> List[Dict[str, Any]]:
     """
     conn = get_conn()
     rows = conn.execute("""
-        SELECT id, username, email, nombre, rol, rol_sistema, activo, created_at
+        SELECT id, username, email, nombre, rol, rol_sistema, activo, estado_aprobacion, empresa_solicitada, email_verificado, created_at
         FROM usuarios_sistema
         WHERE rol_sistema = 'CLIENTE_RH'
-        ORDER BY id ASC
+        ORDER BY CASE WHEN COALESCE(estado_aprobacion, 'APROBADO') = 'PENDIENTE' THEN 0 ELSE 1 END, id DESC
     """).fetchall()
 
     result = []
     for r in rows:
+        keys = r.keys() if hasattr(r, "keys") else []
+        estado_aprob = ((r["estado_aprobacion"] if "estado_aprobacion" in keys else None) or "APROBADO").upper()
+        emp_sol = (r["empresa_solicitada"] if "empresa_solicitada" in keys else None) or ""
+        email_verif = bool(r["email_verificado"]) if "email_verificado" in keys and r["email_verificado"] is not None else True
         sub = get_user_subscription(r["id"], conn)
         result.append({
             "id": r["id"],
@@ -1463,6 +2133,9 @@ def admin_list_users_and_subscriptions() -> List[Dict[str, Any]]:
             "nombre": r["nombre"],
             "puesto": r["rol"],
             "activo": bool(r["activo"]),
+            "estado_aprobacion": estado_aprob,
+            "empresa_solicitada": emp_sol,
+            "email_verificado": email_verif,
             "created_at": str(r["created_at"] or "")[:19],
             "empresas_vinculadas_count": sub.get("empresas_usadas", 0),
             "relojes_vinculados_count": sub.get("relojes_usados", 0),
@@ -1523,7 +2196,7 @@ def admin_update_user_subscription(user_id: int, data: Dict[str, Any]) -> Dict[s
     """Permite al ADMIN_SAAS moderar cuenta, activar, suspender, renovar o ajustar límites de relojes/empresas."""
     conn = get_conn()
     cur = conn.cursor()
-    u = cur.execute("SELECT id, username, email, nombre, rol, rol_sistema, activo FROM usuarios_sistema WHERE id = ?", (user_id,)).fetchone()
+    u = cur.execute("SELECT id, username, email, nombre, rol, rol_sistema, activo, estado_aprobacion FROM usuarios_sistema WHERE id = ?", (user_id,)).fetchone()
     if not u or u["rol_sistema"] != "CLIENTE_RH":
         conn.close()
         return {"ok": False, "error": "Usuario RH no encontrado."}
@@ -1554,6 +2227,10 @@ def admin_update_user_subscription(user_id: int, data: Dict[str, Any]) -> Dict[s
     sub = get_user_subscription(user_id, conn)
     plan = (data.get("plan") or sub["plan"]).strip().upper()
     estado = (data.get("estado") or sub["estado"]).strip().upper()
+    keys = u.keys() if hasattr(u, "keys") else []
+    cur_aprob = ((u["estado_aprobacion"] if "estado_aprobacion" in keys else None) or "APROBADO").upper()
+    if estado == "ACTIVA" and cur_aprob == "PENDIENTE":
+        cur.execute("UPDATE usuarios_sistema SET estado_aprobacion = 'APROBADO', activo = 1 WHERE id = ?", (user_id,))
     fecha_vencimiento = (data.get("fecha_vencimiento") or sub["fecha_vencimiento"]).strip()[:10]
     max_empresas = max(0, int(data["max_empresas"])) if "max_empresas" in data and data["max_empresas"] is not None and str(data["max_empresas"]).strip() != "" else sub["max_empresas"]
     max_relojes = max(0, int(data["max_relojes"])) if "max_relojes" in data and data["max_relojes"] is not None and str(data["max_relojes"]).strip() != "" else sub["max_relojes"]
@@ -1579,6 +2256,96 @@ def admin_update_user_subscription(user_id: int, data: Dict[str, Any]) -> Dict[s
     return {"ok": True}
 
 
+def admin_approve_user(user_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
+    """Aprueba una solicitud de registro pendiente y activa su suscripción inicial."""
+    conn = get_conn()
+    cur = conn.cursor()
+    u = cur.execute(
+        "SELECT id, nombre, email, username, rol_sistema FROM usuarios_sistema WHERE id = ?",
+        (user_id,)
+    ).fetchone()
+    if not u or u["rol_sistema"] != "CLIENTE_RH":
+        conn.close()
+        return {"ok": False, "error": "Usuario RH no encontrado."}
+
+    plan = (data.get("plan") or "MENSUAL").strip().upper()
+    dias_vigencia = max(1, int(data.get("dias_vigencia") or 30))
+    max_empresas = max(1, int(data["max_empresas"])) if data.get("max_empresas") is not None and str(data.get("max_empresas")).strip() != "" else 5
+    max_relojes = max(0, int(data["max_relojes"])) if data.get("max_relojes") is not None and str(data.get("max_relojes")).strip() != "" else 1
+    notas = (data.get("notas") or "Cuenta aprobada por Administrador").strip()
+
+    today = datetime.date.today()
+    f_ini = today.strftime("%Y-%m-%d")
+    f_fin = (data.get("fecha_vencimiento") or "").strip()[:10] or (today + datetime.timedelta(days=dias_vigencia)).strftime("%Y-%m-%d")
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    cur.execute(
+        "UPDATE usuarios_sistema SET activo = 1, estado_aprobacion = 'APROBADO', email_verificado = 1 WHERE id = ?",
+        (user_id,)
+    )
+    existing_sub = cur.execute("SELECT id FROM suscripciones WHERE user_id = ?", (user_id,)).fetchone()
+    if existing_sub:
+        cur.execute("""
+            UPDATE suscripciones
+            SET plan = ?, estado = 'ACTIVA', fecha_inicio = ?, fecha_vencimiento = ?,
+                max_empresas = ?, max_relojes = ?, notas = ?, updated_at = ?
+            WHERE user_id = ?
+        """, (plan, f_ini, f_fin, max_empresas, max_relojes, notas, now_str, user_id))
+    else:
+        cur.execute("""
+            INSERT INTO suscripciones (user_id, plan, estado, fecha_inicio, fecha_vencimiento, max_empresas, max_relojes, notas)
+            VALUES (?, ?, 'ACTIVA', ?, ?, ?, ?, ?)
+        """, (user_id, plan, f_ini, f_fin, max_empresas, max_relojes, notas))
+
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "user": {
+            "id": u["id"],
+            "nombre": u["nombre"],
+            "email": u["email"],
+            "plan": plan,
+            "fecha_vencimiento": f_fin
+        }
+    }
+
+
+def admin_reject_user(user_id: int, motivo: str = "") -> Dict[str, Any]:
+    """Rechaza una solicitud de registro pendiente y mantiene bloqueado el acceso."""
+    conn = get_conn()
+    cur = conn.cursor()
+    u = cur.execute(
+        "SELECT id, nombre, email, rol_sistema FROM usuarios_sistema WHERE id = ?",
+        (user_id,)
+    ).fetchone()
+    if not u or u["rol_sistema"] != "CLIENTE_RH":
+        conn.close()
+        return {"ok": False, "error": "Usuario RH no encontrado."}
+
+    clean_motivo = (motivo or "").strip() or "Solicitud rechazada por Administrador"
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cur.execute(
+        "UPDATE usuarios_sistema SET activo = 0, estado_aprobacion = 'RECHAZADO' WHERE id = ?",
+        (user_id,)
+    )
+    cur.execute(
+        "UPDATE suscripciones SET estado = 'SUSPENDIDA', notas = ?, updated_at = ? WHERE user_id = ?",
+        (clean_motivo, now_str, user_id)
+    )
+    cur.execute("DELETE FROM sesiones_usuario WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "user": {
+            "id": u["id"],
+            "nombre": u["nombre"],
+            "email": u["email"]
+        }
+    }
+
+
 def admin_delete_rh_user(user_id: int) -> Dict[str, Any]:
     """Elimina una cuenta CLIENTE_RH junto con sus sesiones, suscripción y membresías."""
     conn = get_conn()
@@ -1588,6 +2355,7 @@ def admin_delete_rh_user(user_id: int) -> Dict[str, Any]:
         conn.close()
         return {"ok": False, "error": "Usuario RH no encontrado."}
 
+    cur.execute("DELETE FROM password_reset_codes WHERE user_id = ?", (user_id,))
     cur.execute("DELETE FROM sesiones_usuario WHERE user_id = ?", (user_id,))
     cur.execute("DELETE FROM suscripciones WHERE user_id = ?", (user_id,))
     cur.execute("DELETE FROM empresa_usuarios WHERE user_id = ?", (user_id,))
@@ -1736,7 +2504,8 @@ def _assemble_schedule_dicts(
     sched_rows: List[Any],
     block_rows: List[Any],
     areas_counts: Dict[int, int],
-    emps_counts: Dict[int, int]
+    emps_counts: Dict[int, int],
+    branches_map: Optional[Dict[int, str]] = None
 ) -> List[Dict[str, Any]]:
     blocks_by_hid: Dict[int, List[Dict[str, Any]]] = {}
     for br in block_rows:
@@ -1754,18 +2523,29 @@ def _assemble_schedule_dicts(
     result = []
     for sr in sched_rows:
         hid = int(sr["id"])
+        suc_id_val = int(sr["sucursal_id"])
         raw_blocks = blocks_by_hid.get(hid, [])
-        summary = format_schedule_summary(raw_blocks)
+        comida_cfg = _extract_comida_config(sr)
+        summary = format_schedule_summary(raw_blocks, comida_cfg=comida_cfg)
         bloques_dia_json = {str(k): v for k, v in summary["bloques_por_dia"].items()}
         tol_val = int(sr["tolerancia_min"]) if sr["tolerancia_min"] is not None else 10
-        result.append({
+        item = {
             "id": hid,
             "empresa_id": int(sr["empresa_id"]),
-            "sucursal_id": int(sr["sucursal_id"]),
+            "sucursal_id": suc_id_val,
             "nombre": sr["nombre"],
             "descripcion": sr["descripcion"] or "",
             "tolerancia_min": tol_val,
             "es_plantilla": bool(sr["es_plantilla"] if sr["es_plantilla"] is not None else 1),
+            "es_predeterminado": bool(int(_row_get(sr, "es_predeterminado", 0) or 0)),
+            "comida_activa": comida_cfg["comida_activa"],
+            "comida_modo": comida_cfg["comida_modo"],
+            "comida_inicio": comida_cfg["comida_inicio"],
+            "comida_fin": comida_cfg["comida_fin"],
+            "comida_duracion_min": comida_cfg["comida_duracion_min"],
+            "comida_tolerancia_min": comida_cfg["comida_tolerancia_min"],
+            "comida_resumen": comida_cfg["comida_resumen"],
+            "comida": comida_cfg,
             "bloques": raw_blocks,
             "bloques_por_dia": bloques_dia_json,
             "dias_laborales": summary["dias_laborales_str"],
@@ -1775,7 +2555,10 @@ def _assemble_schedule_dicts(
             "resumen_detalle": summary["resumen_detalle"],
             "areas_count": int(areas_counts.get(hid, 0)),
             "empleados_count": int(emps_counts.get(hid, 0))
-        })
+        }
+        if branches_map is not None:
+            item["sucursal_nombre"] = branches_map.get(suc_id_val, "")
+        result.append(item)
     return result
 
 
@@ -1800,7 +2583,8 @@ def get_schedules_for_branch(
         where_sql = " AND ".join(conds)
 
         sched_rows = conn.execute(
-            f"SELECT id, empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, activo "
+            f"SELECT id, empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, es_predeterminado, activo, "
+            f"comida_activa, comida_modo, comida_inicio, comida_fin, comida_duracion_min, comida_tolerancia_min "
             f"FROM horarios WHERE {where_sql} ORDER BY id ASC",
             tuple(params)
         ).fetchall()
@@ -1809,7 +2593,8 @@ def get_schedules_for_branch(
             if owns_conn:
                 conn.commit()
             sched_rows = conn.execute(
-                f"SELECT id, empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, activo "
+                f"SELECT id, empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, es_predeterminado, activo, "
+                f"comida_activa, comida_modo, comida_inicio, comida_fin, comida_duracion_min, comida_tolerancia_min "
                 f"FROM horarios WHERE {where_sql} ORDER BY id ASC",
                 tuple(params)
             ).fetchall()
@@ -1835,7 +2620,9 @@ def get_schedules_for_branch(
 
         areas_counts = {int(r["horario_id"]): int(r["c"]) for r in area_cnt_rows if r["horario_id"] is not None}
         emps_counts = {int(r["horario_id"]): int(r["c"]) for r in emp_cnt_rows if r["horario_id"] is not None}
-        return _assemble_schedule_dicts(sched_rows, block_rows, areas_counts, emps_counts)
+        b_rows = conn.execute("SELECT id, nombre FROM sucursales WHERE empresa_id = ?", (empresa_id,)).fetchall()
+        branches_map = {int(b["id"]): b["nombre"] for b in b_rows}
+        return _assemble_schedule_dicts(sched_rows, block_rows, areas_counts, emps_counts, branches_map=branches_map)
     finally:
         if owns_conn:
             conn.close()
@@ -1847,7 +2634,8 @@ def get_schedule_by_id(schedule_id: int, empresa_id: int, conn: Optional[DualCon
         conn = get_conn()
     try:
         sr = conn.execute(
-            "SELECT id, empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, activo "
+            "SELECT id, empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, es_predeterminado, activo, "
+            "comida_activa, comida_modo, comida_inicio, comida_fin, comida_duracion_min, comida_tolerancia_min "
             "FROM horarios WHERE id = ? AND empresa_id = ? AND COALESCE(activo, 1) = 1",
             (int(schedule_id), int(empresa_id))
         ).fetchone()
@@ -1893,6 +2681,57 @@ def save_schedule(
         return {"ok": False, "error": "La tolerancia en minutos debe ser un número entero."}
 
     es_plantilla = 1 if data.get("es_plantilla", 1) else 0
+    comida_activa = 1 if data.get("comida_activa") else 0
+    raw_comida_modo = str(data.get("comida_modo") or "duracion").strip().lower()
+    comida_modo = "bloque" if raw_comida_modo == "bloque" else "duracion"
+    comida_inicio_raw = str(data.get("comida_inicio") or "14:00").strip()
+    comida_fin_raw = str(data.get("comida_fin") or "15:00").strip()
+
+    try:
+        raw_c_tol = data.get("comida_tolerancia_min", 10)
+        comida_tolerancia_min = int(raw_c_tol if raw_c_tol is not None and str(raw_c_tol).strip() != "" else 10)
+    except Exception:
+        return {"ok": False, "error": "La tolerancia de comida debe ser un número entero."}
+    if comida_tolerancia_min < 0 or comida_tolerancia_min > 120:
+        return {"ok": False, "error": "La tolerancia de comida debe estar entre 0 y 120 minutos."}
+
+    try:
+        raw_c_dur = data.get("comida_duracion_min", 60)
+        comida_duracion_min = int(raw_c_dur if raw_c_dur is not None and str(raw_c_dur).strip() != "" else 60)
+    except Exception:
+        return {"ok": False, "error": "La duración de comida debe ser un número entero."}
+
+    t_c_ini = _parse_hhmm(comida_inicio_raw)
+    t_c_fin = _parse_hhmm(comida_fin_raw)
+    if comida_activa == 1 and comida_modo == "bloque":
+        if not t_c_ini or not t_c_fin:
+            return {"ok": False, "error": "El bloque de comida requiere hora de inicio y fin válidas (HH:MM)."}
+        if t_c_ini >= t_c_fin:
+            return {"ok": False, "error": "En el horario de comida, la hora de inicio debe ser menor que la hora de fin."}
+        ref_day = datetime.date(2026, 1, 5)
+        comida_duracion_min = int(
+            (datetime.datetime.combine(ref_day, t_c_fin) - datetime.datetime.combine(ref_day, t_c_ini)).total_seconds() // 60
+        )
+        if comida_duracion_min < 15 or comida_duracion_min > 240:
+            return {"ok": False, "error": "El bloque de comida debe durar entre 15 y 240 minutos."}
+        comida_inicio = t_c_ini.strftime("%H:%M")
+        comida_fin = t_c_fin.strftime("%H:%M")
+    else:
+        if comida_activa == 1 and (comida_duracion_min < 15 or comida_duracion_min > 240):
+            return {"ok": False, "error": "La duración de comida debe estar entre 15 y 240 minutos."}
+        comida_duracion_min = max(15, min(240, comida_duracion_min))
+        comida_inicio = t_c_ini.strftime("%H:%M") if t_c_ini else "14:00"
+        comida_fin = t_c_fin.strftime("%H:%M") if t_c_fin else "15:00"
+
+    comida_cfg = _extract_comida_config({
+        "comida_activa": comida_activa,
+        "comida_modo": comida_modo,
+        "comida_inicio": comida_inicio,
+        "comida_fin": comida_fin,
+        "comida_duracion_min": comida_duracion_min,
+        "comida_tolerancia_min": comida_tolerancia_min
+    })
+
     norm_blocks, err = validate_and_normalize_blocks(data.get("bloques") or [])
     if err or not norm_blocks:
         return {"ok": False, "error": err or "Bloques horarios inválidos."}
@@ -1903,25 +2742,83 @@ def save_schedule(
     try:
         cur = conn.cursor()
         schedule_id = data.get("id")
+        req_default_present = "es_predeterminado" in data
+        req_default_val = bool(data.get("es_predeterminado")) if req_default_present else False
         if schedule_id:
             existing = cur.execute(
-                "SELECT id FROM horarios WHERE id = ? AND empresa_id = ?",
+                "SELECT id, sucursal_id, COALESCE(es_predeterminado, 0) as es_predeterminado FROM horarios WHERE id = ? AND empresa_id = ?",
                 (int(schedule_id), int(empresa_id))
             ).fetchone()
             if not existing:
                 return {"ok": False, "error": "Horario no encontrado."}
             schedule_id = int(schedule_id)
+            target_suc = int(existing["sucursal_id"] or sucursal_id)
+            curr_default = int(_row_get(existing, "es_predeterminado", 0) or 0) == 1
+            if es_plantilla == 0:
+                es_predeterminado = 0
+            elif req_default_present:
+                if req_default_val:
+                    es_predeterminado = 1
+                else:
+                    other_def = cur.execute("""
+                        SELECT id FROM horarios
+                        WHERE empresa_id = ? AND sucursal_id = ? AND id != ?
+                          AND COALESCE(es_plantilla, 1) = 1 AND COALESCE(activo, 1) = 1
+                          AND COALESCE(es_predeterminado, 0) = 1
+                        LIMIT 1
+                    """, (int(empresa_id), target_suc, schedule_id)).fetchone()
+                    es_predeterminado = 0 if other_def else (1 if curr_default else 0)
+            else:
+                es_predeterminado = 1 if curr_default else 0
+
+            if es_predeterminado == 1:
+                cur.execute(
+                    "UPDATE horarios SET es_predeterminado = 0 WHERE empresa_id = ? AND sucursal_id = ? AND id != ?",
+                    (int(empresa_id), target_suc, schedule_id)
+                )
             cur.execute("""
                 UPDATE horarios
-                SET nombre = ?, descripcion = ?, tolerancia_min = ?, es_plantilla = ?, activo = 1
+                SET nombre = ?, descripcion = ?, tolerancia_min = ?, es_plantilla = ?, es_predeterminado = ?, activo = 1,
+                    comida_activa = ?, comida_modo = ?, comida_inicio = ?, comida_fin = ?,
+                    comida_duracion_min = ?, comida_tolerancia_min = ?
                 WHERE id = ? AND empresa_id = ?
-            """, (nombre, descripcion, tolerancia_min, es_plantilla, schedule_id, int(empresa_id)))
+            """, (
+                nombre, descripcion, tolerancia_min, es_plantilla, es_predeterminado,
+                comida_activa, comida_modo, comida_inicio, comida_fin,
+                comida_duracion_min, comida_tolerancia_min,
+                schedule_id, int(empresa_id)
+            ))
             cur.execute("DELETE FROM horario_bloques WHERE horario_id = ?", (schedule_id,))
         else:
+            if es_plantilla == 0:
+                es_predeterminado = 0
+            elif req_default_val:
+                es_predeterminado = 1
+            else:
+                has_def = cur.execute("""
+                    SELECT id FROM horarios
+                    WHERE empresa_id = ? AND sucursal_id = ?
+                      AND COALESCE(es_plantilla, 1) = 1 AND COALESCE(activo, 1) = 1
+                      AND COALESCE(es_predeterminado, 0) = 1
+                    LIMIT 1
+                """, (int(empresa_id), int(sucursal_id))).fetchone()
+                es_predeterminado = 0 if has_def else 1
+
+            if es_predeterminado == 1:
+                cur.execute(
+                    "UPDATE horarios SET es_predeterminado = 0 WHERE empresa_id = ? AND sucursal_id = ?",
+                    (int(empresa_id), int(sucursal_id))
+                )
             cur.execute("""
-                INSERT INTO horarios (empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, activo)
-                VALUES (?, ?, ?, ?, ?, ?, 1)
-            """, (int(empresa_id), int(sucursal_id), nombre, descripcion, tolerancia_min, es_plantilla))
+                INSERT INTO horarios (
+                    empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, es_predeterminado, activo,
+                    comida_activa, comida_modo, comida_inicio, comida_fin, comida_duracion_min, comida_tolerancia_min
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+            """, (
+                int(empresa_id), int(sucursal_id), nombre, descripcion, tolerancia_min, es_plantilla, es_predeterminado,
+                comida_activa, comida_modo, comida_inicio, comida_fin, comida_duracion_min, comida_tolerancia_min
+            ))
             schedule_id = int(cur.lastrowid)
 
         for blk in norm_blocks:
@@ -1937,7 +2834,7 @@ def save_schedule(
                 blk["tolerancia_min"]
             ))
 
-        summary = format_schedule_summary(norm_blocks)
+        summary = format_schedule_summary(norm_blocks, comida_cfg=comida_cfg)
         cur.execute("""
             UPDATE areas
             SET horario = ?, dias_laborales = ?, tolerancia_min = ?
@@ -1958,19 +2855,53 @@ def save_schedule(
             conn.close()
 
 
+def set_default_schedule(schedule_id: int, empresa_id: int) -> Dict[str, Any]:
+    """Marca un horario plantilla como predeterminado en su sucursal y desmarca los demás."""
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        row = cur.execute(
+            "SELECT id, sucursal_id, es_plantilla, COALESCE(activo, 1) as activo FROM horarios WHERE id = ? AND empresa_id = ?",
+            (int(schedule_id), int(empresa_id))
+        ).fetchone()
+        if not row or int(_row_get(row, "activo", 1) or 0) != 1:
+            return {"ok": False, "error": "Horario no encontrado."}
+        if int(_row_get(row, "es_plantilla", 1) if row["es_plantilla"] is not None else 1) != 1:
+            return {"ok": False, "error": "Solo una plantilla de horario puede establecerse como predeterminada."}
+
+        target_suc = int(row["sucursal_id"] or 1)
+        cur.execute(
+            "UPDATE horarios SET es_predeterminado = 0 WHERE empresa_id = ? AND sucursal_id = ? AND id != ?",
+            (int(empresa_id), target_suc, int(schedule_id))
+        )
+        cur.execute(
+            "UPDATE horarios SET es_predeterminado = 1 WHERE id = ? AND empresa_id = ?",
+            (int(schedule_id), int(empresa_id))
+        )
+        conn.commit()
+        sched = get_schedule_by_id(int(schedule_id), int(empresa_id), conn=conn)
+        return {"ok": True, "schedule": sched}
+    except Exception:
+        conn._conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def delete_schedule(schedule_id: int, empresa_id: int) -> Dict[str, Any]:
     """Elimina un horario si no es el único de la sucursal ni base de ningún área y revierte empleados a herencia."""
     conn = get_conn()
     try:
         cur = conn.cursor()
         row = cur.execute(
-            "SELECT id, sucursal_id, es_plantilla FROM horarios WHERE id = ? AND empresa_id = ?",
+            "SELECT id, sucursal_id, es_plantilla, COALESCE(es_predeterminado, 0) as es_predeterminado FROM horarios WHERE id = ? AND empresa_id = ?",
             (int(schedule_id), int(empresa_id))
         ).fetchone()
         if not row:
             return {"ok": False, "error": "Horario no encontrado."}
 
         is_tpl = int(row["es_plantilla"] if row["es_plantilla"] is not None else 1) == 1
+        was_default = int(_row_get(row, "es_predeterminado", 0) or 0) == 1
         if is_tpl:
             tpl_cnt = cur.execute("""
                 SELECT COUNT(*) as c FROM horarios
@@ -2003,6 +2934,15 @@ def delete_schedule(schedule_id: int, empresa_id: int) -> Dict[str, Any]:
         )
         cur.execute("DELETE FROM horario_bloques WHERE horario_id = ?", (int(schedule_id),))
         cur.execute("DELETE FROM horarios WHERE id = ? AND empresa_id = ?", (int(schedule_id), int(empresa_id)))
+        if is_tpl and was_default:
+            next_row = cur.execute("""
+                SELECT id FROM horarios
+                WHERE empresa_id = ? AND sucursal_id = ?
+                  AND COALESCE(es_plantilla, 1) = 1 AND COALESCE(activo, 1) = 1
+                ORDER BY id ASC LIMIT 1
+            """, (int(empresa_id), int(row["sucursal_id"]))).fetchone()
+            if next_row:
+                cur.execute("UPDATE horarios SET es_predeterminado = 1 WHERE id = ?", (int(next_row["id"]),))
         conn.commit()
         return {"ok": True, "unlinked_employees": int(emp_cnt)}
     except Exception:
@@ -2069,7 +3009,8 @@ def build_schedule_resolver(
 ) -> Dict[str, Any]:
     """Carga en memoria horarios, bloques, áreas y empleados de la empresa para resolución cross-sucursal sin N+1."""
     sched_rows = conn.execute(
-        "SELECT id, empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, activo "
+        "SELECT id, empresa_id, sucursal_id, nombre, descripcion, tolerancia_min, es_plantilla, es_predeterminado, activo, "
+        "comida_activa, comida_modo, comida_inicio, comida_fin, comida_duracion_min, comida_tolerancia_min "
         "FROM horarios WHERE empresa_id = ? AND COALESCE(activo, 1) = 1 ORDER BY id ASC",
         (int(empresa_id),)
     ).fetchall()
@@ -2098,13 +3039,23 @@ def build_schedule_resolver(
         hid = int(sr["id"])
         raw_blocks = blocks_by_hid.get(hid, [])
         tol_val = int(sr["tolerancia_min"]) if sr["tolerancia_min"] is not None else int(default_tol)
-        summary = format_schedule_summary(raw_blocks)
+        comida_cfg = _extract_comida_config(sr)
+        summary = format_schedule_summary(raw_blocks, comida_cfg=comida_cfg)
         schedules_by_id[hid] = {
             "id": hid,
             "nombre": sr["nombre"],
             "descripcion": sr["descripcion"] or "",
             "tolerancia_min": tol_val,
             "es_plantilla": bool(sr["es_plantilla"] if sr["es_plantilla"] is not None else 1),
+            "es_predeterminado": bool(int(_row_get(sr, "es_predeterminado", 0) or 0)),
+            "comida_activa": comida_cfg["comida_activa"],
+            "comida_modo": comida_cfg["comida_modo"],
+            "comida_inicio": comida_cfg["comida_inicio"],
+            "comida_fin": comida_cfg["comida_fin"],
+            "comida_duracion_min": comida_cfg["comida_duracion_min"],
+            "comida_tolerancia_min": comida_cfg["comida_tolerancia_min"],
+            "comida_resumen": comida_cfg["comida_resumen"],
+            "comida": comida_cfg,
             "bloques": raw_blocks,
             "bloques_por_dia": _compile_blocks_by_day(raw_blocks, tol_val),
             "dias_laborales": set(summary["dias_laborales"]),
@@ -2150,7 +3101,8 @@ def build_schedule_resolver(
     for sr in tpl_rows:
         by_branch_tpl.setdefault(int(sr["sucursal_id"] or 0), []).append(sr)
     for b_id, b_pool in by_branch_tpl.items():
-        mat_row = next((sr for sr in b_pool if "matutino" in str(sr["nombre"] or "").lower()), None)
+        def_row = next((sr for sr in b_pool if int(_row_get(sr, "es_predeterminado", 0) or 0) == 1), None)
+        mat_row = def_row or next((sr for sr in b_pool if "matutino" in str(sr["nombre"] or "").lower()), None)
         default_schedule_by_branch[b_id] = int((mat_row or b_pool[0])["id"])
 
     branch_pool = (
@@ -2161,7 +3113,8 @@ def build_schedule_resolver(
     pool = branch_pool or tpl_rows
     default_schedule_id: Optional[int] = None
     if pool:
-        mat_row = next((sr for sr in pool if "matutino" in str(sr["nombre"] or "").lower()), None)
+        def_row = next((sr for sr in pool if int(_row_get(sr, "es_predeterminado", 0) or 0) == 1), None)
+        mat_row = def_row or next((sr for sr in pool if "matutino" in str(sr["nombre"] or "").lower()), None)
         default_schedule_id = int((mat_row or pool[0])["id"])
 
     return {
@@ -2245,6 +3198,7 @@ def resolve_employee_schedule(
                     "tolerancia_min": None
                 })
         summary = format_schedule_summary(raw_blocks)
+        comida_cfg = _extract_comida_config(None)
         return {
             "id": None,
             "horario_id": None,
@@ -2253,6 +3207,14 @@ def resolve_employee_schedule(
             "descripcion": "",
             "tolerancia_min": tol_val,
             "es_plantilla": True,
+            "comida_activa": comida_cfg["comida_activa"],
+            "comida_modo": comida_cfg["comida_modo"],
+            "comida_inicio": comida_cfg["comida_inicio"],
+            "comida_fin": comida_cfg["comida_fin"],
+            "comida_duracion_min": comida_cfg["comida_duracion_min"],
+            "comida_tolerancia_min": comida_cfg["comida_tolerancia_min"],
+            "comida_resumen": comida_cfg["comida_resumen"],
+            "comida": comida_cfg,
             "bloques": raw_blocks,
             "bloques_por_dia": _compile_blocks_by_day(raw_blocks, tol_val),
             "dias_laborales": set(summary["dias_laborales"]),
@@ -2278,6 +3240,7 @@ def resolve_employee_schedule(
             "origen": "DEFAULT"
         }
 
+    comida_cfg = _extract_comida_config(None)
     return {
         "id": None,
         "horario_id": None,
@@ -2286,6 +3249,14 @@ def resolve_employee_schedule(
         "descripcion": "",
         "tolerancia_min": default_tol,
         "es_plantilla": True,
+        "comida_activa": comida_cfg["comida_activa"],
+        "comida_modo": comida_cfg["comida_modo"],
+        "comida_inicio": comida_cfg["comida_inicio"],
+        "comida_fin": comida_cfg["comida_fin"],
+        "comida_duracion_min": comida_cfg["comida_duracion_min"],
+        "comida_tolerancia_min": comida_cfg["comida_tolerancia_min"],
+        "comida_resumen": comida_cfg["comida_resumen"],
+        "comida": comida_cfg,
         "bloques": [],
         "bloques_por_dia": {},
         "dias_laborales": set(),
@@ -2298,16 +3269,46 @@ def resolve_employee_schedule(
     }
 
 
+def _pick_lunch_pair_indices(
+    parsed_recs: List[Tuple[datetime.datetime, Any]],
+    day_date: datetime.date,
+    comida_cfg: Dict[str, Any]
+) -> Tuple[int, int]:
+    """Selecciona el par (salida_comida, regreso_comida) entre las checadas intermedias."""
+    n = len(parsed_recs)
+    if n == 4 or comida_cfg.get("comida_modo") != "bloque":
+        return (1, 2)
+    t_c_ini = _parse_hhmm(comida_cfg.get("comida_inicio"))
+    t_c_fin = _parse_hhmm(comida_cfg.get("comida_fin"))
+    if not t_c_ini or not t_c_fin:
+        return (1, 2)
+    dt_c_ini = datetime.datetime.combine(day_date, t_c_ini)
+    dt_c_fin = datetime.datetime.combine(day_date, t_c_fin)
+    target_mid = dt_c_ini + (dt_c_fin - dt_c_ini) / 2
+    best_pair = (1, 2)
+    best_dist = None
+    for i in range(1, n - 2):
+        dt_a = parsed_recs[i][0]
+        dt_b = parsed_recs[i + 1][0]
+        pair_mid = dt_a + (dt_b - dt_a) / 2
+        dist = abs((pair_mid - target_mid).total_seconds())
+        if best_dist is None or dist < best_dist:
+            best_dist = dist
+            best_pair = (i, i + 1)
+    return best_pair
+
+
 def evaluate_day_blocks(
     day_date: datetime.date,
     day_recs: List[Any],
     day_blocks: List[Dict[str, Any]],
-    default_tolerance: int = 10
+    default_tolerance: int = 10,
+    comida_cfg: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """
     Evalúa todas las checadas válidas de un día calendario contra los bloques del día:
     - 0 bloques (descanso): nunca marca retardo ni falta; empareja checadas consecutivas para horas.
-    - 1 bloque: evaluación directa entrada/salida, horas trabajadas y horas extra efectivas.
+    - 1 bloque: evaluación directa entrada/salida, horas trabajadas, comida configurable y horas extra efectivas.
     - >=2 bloques: asignación por punto medio entre bloques con rebalanceo de frontera;
       máximo 1 retardo por día en Pre-Nómina; ausencia en bloque completo solo reporta horas trabajadas.
     """
@@ -2317,6 +3318,16 @@ def evaluate_day_blocks(
         if not day_blocks
         else " / ".join(f"{b['hora_entrada_str']}-{b['hora_salida_str']}" for b in day_blocks)
     )
+    empty_comida = {
+        "comida_activa": False,
+        "comida_salida": "—",
+        "comida_regreso": "—",
+        "comida_minutos": 0,
+        "comida_permitida_min": 0,
+        "comida_exceso_min": 0,
+        "comida_estatus": "",
+        "es_incidencia_comida": False,
+    }
 
     parsed_recs: List[Tuple[datetime.datetime, Any]] = []
     unparsed_recs: List[Any] = []
@@ -2369,7 +3380,8 @@ def evaluate_day_blocks(
             "bloques_detalle": [],
             "punch_statuses": punch_statuses,
             "metodo": first_metodo,
-            "reloj": first_reloj
+            "reloj": first_reloj,
+            **empty_comida
         }
 
     # Caso 1: Día de descanso o sin bloques definidos
@@ -2418,7 +3430,8 @@ def evaluate_day_blocks(
             "bloques_detalle": [],
             "punch_statuses": punch_statuses,
             "metodo": first_metodo,
-            "reloj": first_reloj
+            "reloj": first_reloj,
+            **empty_comida
         }
 
     # Caso 2: Un solo bloque en el día
@@ -2455,22 +3468,142 @@ def evaluate_day_blocks(
         is_incompleto = (len(parsed_recs) == 1)
         worked_sec = 0.0
         extra_sec = 0.0
+        sched_sec = max(0.0, (dt_sched_out - dt_sched_in).total_seconds())
+
+        comida_res = dict(empty_comida)
+        has_comida_cfg = bool(comida_cfg and comida_cfg.get("comida_activa"))
+        lunch_expected = (
+            _does_lunch_apply_to_block(blk["hora_entrada"], blk["hora_salida"], comida_cfg)
+            if has_comida_cfg else False
+        )
+        allowed_min = int(comida_cfg.get("comida_duracion_min") or 60) if has_comida_cfg else 0
+        comida_tol = int(
+            comida_cfg.get("comida_tolerancia_min")
+            if (has_comida_cfg and comida_cfg.get("comida_tolerancia_min") is not None)
+            else 10
+        ) if has_comida_cfg else 0
+        sched_lunch_sec = allowed_min * 60.0
+
+        tipos_incidencia = []
+        if es_retardo:
+            tipos_incidencia.append(estatus_entrada)
+
         if is_incompleto:
             salida = "Sin salida"
+            if lunch_expected:
+                comida_res["comida_activa"] = True
+                comida_res["comida_permitida_min"] = allowed_min
+        elif has_comida_cfg and len(parsed_recs) >= 4:
+            idx_out, idx_in = _pick_lunch_pair_indices(parsed_recs, day_date, comida_cfg)
+            dt_l_out, rec_l_out = parsed_recs[idx_out]
+            dt_l_in, rec_l_in = parsed_recs[idx_in]
+            dt_last = parsed_recs[-1][0]
+            salida = dt_last.strftime("%H:%M:%S")
+
+            lunch_sec = max(0.0, (dt_l_in - dt_l_out).total_seconds())
+            lunch_min = int(round(lunch_sec / 60.0))
+            rid_l_out = _row_get(rec_l_out, "id")
+            rid_l_in = _row_get(rec_l_in, "id")
+            if rid_l_out is not None:
+                punch_statuses[rid_l_out] = "SALIDA COMIDA"
+
+            if lunch_min > allowed_min + comida_tol:
+                excess_min = lunch_min - allowed_min
+                c_status = f"EXCESO COMIDA (+{excess_min} min)"
+                comida_res.update({
+                    "comida_activa": True,
+                    "comida_salida": dt_l_out.strftime("%H:%M:%S"),
+                    "comida_regreso": dt_l_in.strftime("%H:%M:%S"),
+                    "comida_minutos": lunch_min,
+                    "comida_permitida_min": allowed_min,
+                    "comida_exceso_min": excess_min,
+                    "comida_estatus": c_status,
+                    "es_incidencia_comida": True
+                })
+                if rid_l_in is not None:
+                    punch_statuses[rid_l_in] = c_status
+                tipos_incidencia.append(c_status)
+            else:
+                comida_res.update({
+                    "comida_activa": True,
+                    "comida_salida": dt_l_out.strftime("%H:%M:%S"),
+                    "comida_regreso": dt_l_in.strftime("%H:%M:%S"),
+                    "comida_minutos": lunch_min,
+                    "comida_permitida_min": allowed_min,
+                    "comida_exceso_min": 0,
+                    "comida_estatus": f"COMIDA ({lunch_min} min)",
+                    "es_incidencia_comida": False
+                })
+                if rid_l_in is not None:
+                    punch_statuses[rid_l_in] = "REGRESO COMIDA"
+
+            worked_sec = max(0.0, (dt_last - dt0).total_seconds() - lunch_sec)
+            eff_start = max(dt0, dt_sched_in)
+            eff_worked = max(0.0, (dt_last - eff_start).total_seconds() - lunch_sec)
+            net_sched_sec = max(0.0, sched_sec - (sched_lunch_sec if lunch_expected else 0.0))
+            extra_sec = max(0.0, eff_worked - net_sched_sec)
+        elif has_comida_cfg and lunch_expected and len(parsed_recs) == 3:
+            dt1, rec1 = parsed_recs[1]
+            dt2, rec2 = parsed_recs[2]
+            rid1 = _row_get(rec1, "id")
+            rid2 = _row_get(rec2, "id")
+            is_incompleto = True
+            if rid1 is not None:
+                punch_statuses[rid1] = "SALIDA COMIDA"
+            is_dt2_final_exit = (
+                dt2 >= (dt_sched_out - datetime.timedelta(minutes=90))
+                and (dt2 - dt1).total_seconds() > max(sched_lunch_sec * 1.5, 5400.0)
+            )
+            if is_dt2_final_exit:
+                salida = dt2.strftime("%H:%M:%S")
+                if rid2 is not None:
+                    punch_statuses[rid2] = "SALIDA / REGISTRO"
+                worked_sec = max(0.0, (dt2 - dt0).total_seconds() - sched_lunch_sec)
+                comida_res.update({
+                    "comida_activa": True,
+                    "comida_salida": dt1.strftime("%H:%M:%S"),
+                    "comida_regreso": "Sin regreso",
+                    "comida_minutos": 0,
+                    "comida_permitida_min": allowed_min,
+                    "comida_exceso_min": 0,
+                    "comida_estatus": "COMIDA INCOMPLETA",
+                    "es_incidencia_comida": True
+                })
+            else:
+                salida = "Sin salida"
+                if rid2 is not None:
+                    punch_statuses[rid2] = "REGRESO COMIDA"
+                worked_sec = max(0.0, (dt1 - dt0).total_seconds())
+                lunch_min = int(round(max(0.0, (dt2 - dt1).total_seconds()) / 60.0))
+                comida_res.update({
+                    "comida_activa": True,
+                    "comida_salida": dt1.strftime("%H:%M:%S"),
+                    "comida_regreso": dt2.strftime("%H:%M:%S"),
+                    "comida_minutos": lunch_min,
+                    "comida_permitida_min": allowed_min,
+                    "comida_exceso_min": max(0, lunch_min - allowed_min) if lunch_min > allowed_min + comida_tol else 0,
+                    "comida_estatus": "COMIDA INCOMPLETA",
+                    "es_incidencia_comida": True
+                })
+            tipos_incidencia.append("DÍA INCOMPLETO (Falta checada de comida/salida)")
         else:
             dt_last = parsed_recs[-1][0]
             salida = dt_last.strftime("%H:%M:%S")
             worked_sec = max(0.0, (dt_last - dt0).total_seconds())
             eff_start = max(dt0, dt_sched_in)
             eff_worked = max(0.0, (dt_last - eff_start).total_seconds())
-            sched_sec = max(0.0, (dt_sched_out - dt_sched_in).total_seconds())
             extra_sec = max(0.0, eff_worked - sched_sec)
+            if has_comida_cfg and lunch_expected and len(parsed_recs) == 2:
+                comida_res.update({
+                    "comida_activa": True,
+                    "comida_permitida_min": allowed_min,
+                    "comida_estatus": "COMIDA SIN REGISTRO",
+                    "es_incidencia_comida": True
+                })
+                tipos_incidencia.append("COMIDA SIN REGISTRO")
 
         horas_dia = round(worked_sec / 3600.0, 1)
-        tipos_incidencia = []
-        if es_retardo:
-            tipos_incidencia.append(estatus_entrada)
-        if is_incompleto:
+        if is_incompleto and not any("INCOMPLETO" in t for t in tipos_incidencia):
             tipos_incidencia.append("DÍA INCOMPLETO (Sin salida)")
         if es_manual_dia:
             tipos_incidencia.append("JUSTIFICADO / MANUAL")
@@ -2511,7 +3644,8 @@ def evaluate_day_blocks(
             "bloques_detalle": blk_det,
             "punch_statuses": punch_statuses,
             "metodo": first_metodo,
-            "reloj": first_reloj
+            "reloj": first_reloj,
+            **comida_res
         }
 
     # Caso 3: Múltiples bloques en el día (horario partido / mixto)
@@ -2679,7 +3813,8 @@ def evaluate_day_blocks(
         "bloques_detalle": bloques_detalle,
         "punch_statuses": punch_statuses,
         "metodo": first_metodo,
-        "reloj": first_reloj
+        "reloj": first_reloj,
+        **empty_comida
     }
 
 
@@ -3139,7 +4274,7 @@ def import_employees_from_csv_rows(empresa_id: int, sucursal_id: Optional[int], 
                     )
                 )
                 final_puesto = puesto_in if puesto_in else (old_puesto or "Colaborador")
-                final_turno = turno_in if turno_in else (old_turno or "Matutino (08:00 - 17:00)")
+                final_turno = turno_in if turno_in else (old_turno or "Matutino")
 
                 final_horario_id = old_horario_id
                 if has_horario_col and horario_in:
@@ -3177,7 +4312,7 @@ def import_employees_from_csv_rows(empresa_id: int, sucursal_id: Optional[int], 
                 final_contpaqi = contpaqi_in
                 final_area = area_in if area_in else resolve_employee_area_by_rules(cur, empresa_id, final_suc_id, emp_code)
                 final_puesto = puesto_in if puesto_in else "Colaborador"
-                final_turno = turno_in if turno_in else "Matutino (08:00 - 17:00)"
+                final_turno = turno_in if turno_in else "Matutino"
                 h_low = horario_in.lower()
                 final_horario_id = (
                     templates_by_branch_lower.get((final_suc_id, h_low)) or templates_by_lower.get(h_low)
@@ -3237,7 +4372,8 @@ def record_checkin(
     reloj_id: int = 1,
     conn: Optional[DualConnection] = None,
     auto_commit: bool = True,
-    update_clock_stats: bool = True
+    update_clock_stats: bool = True,
+    foto_captura: str = ""
 ) -> Dict[str, Any]:
     """
     Registra una checada recibida vía Push One-Way desde el reloj físico.
@@ -3300,7 +4436,7 @@ def record_checkin(
                 INSERT INTO empleados (
                     empresa_id, sucursal_id, codigo_empleado, nombre, area_nombre, puesto, turno,
                     pin, tiene_huella, tiene_rostro, tiene_tarjeta, admin_ui, reloj_asignado, estado
-                ) VALUES (?, ?, ?, ?, ?, 'Colaborador', 'Matutino (08:00 - 17:00)', '', ?, ?, ?, 0, ?, 'ACTIVO')
+                ) VALUES (?, ?, ?, ?, ?, 'Colaborador', 'Matutino', '', ?, ?, ?, 0, ?, 'ACTIVO')
             """, (empresa_id, sucursal_id, str(emp_no), clean_name, default_area, is_fp, is_face, is_card, reloj_nombre))
             real_name = clean_name
             area_name = default_area
@@ -3358,11 +4494,12 @@ def record_checkin(
             INSERT INTO checadas (
                 empresa_id, sucursal_id, reloj_id, serial_no, codigo_empleado, nombre, tipo_evento,
                 sub_event_type, metodo, area, reloj_nombre, fecha_hora_evento, es_rebote,
-                es_manual, nota_incidencia
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '')
+                es_manual, nota_incidencia, foto_captura
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)
         """, (
             empresa_id, sucursal_id, reloj_id, serial_no, str(emp_no), real_name, tipo_evento,
-            sub_event_type, metodo_short, area_name, reloj_nombre, fecha_hora, es_rebote
+            sub_event_type, metodo_short, area_name, reloj_nombre, fecha_hora, es_rebote,
+            (foto_captura or "").strip()
         ))
         new_id = cur.lastrowid
 
@@ -3531,7 +4668,8 @@ def _evaluate_punch_statuses_for_rows(
             day_date,
             day_recs,
             day_blocks,
-            default_tolerance=sched["tolerancia_min"]
+            default_tolerance=sched["tolerancia_min"],
+            comida_cfg=sched.get("comida")
         )
         punch_statuses.update(day_eval["punch_statuses"])
     return punch_statuses
@@ -3583,7 +4721,8 @@ def record_manual_checkin(
             day_date,
             day_recs,
             day_blocks,
-            default_tolerance=sched["tolerancia_min"]
+            default_tolerance=sched["tolerancia_min"],
+            comida_cfg=sched.get("comida")
         )
         status_label = day_eval["punch_statuses"].get(new_id, status_label)
     except Exception:
@@ -3624,7 +4763,7 @@ def list_checadas(limit: int = 100, empresa_id: int = 1, sucursal_id: Optional[i
     rows = conn.execute(f"""
         SELECT id, empresa_id, sucursal_id, reloj_id, serial_no, codigo_empleado, nombre, tipo_evento,
                sub_event_type, metodo, area, reloj_nombre, fecha_hora_evento,
-               es_rebote, es_manual, nota_incidencia, created_at
+               es_rebote, es_manual, nota_incidencia, foto_captura, created_at
         FROM checadas
         WHERE {where_sql}
         ORDER BY fecha_hora_evento DESC, id DESC
@@ -3671,6 +4810,7 @@ def list_checadas(limit: int = 100, empresa_id: int = 1, sucursal_id: Optional[i
             "es_rebote": is_rebote,
             "es_manual": is_manual,
             "nota_incidencia": r["nota_incidencia"] or "",
+            "foto_captura": r["foto_captura"] or "",
             "estatus_prenomina": status_label,
             "created_at": r["created_at"]
         })
@@ -3714,6 +4854,155 @@ def get_dashboard_summary(empresa_id: int = 1, sucursal_id: Optional[int] = None
         "relojes_online": relojes_online,
         "total_areas": total_areas
     }
+
+
+def _resolve_period_cutoff(period: str, today: Optional[datetime.date] = None) -> Optional[str]:
+    """Devuelve la fecha mínima YYYY-MM-DD para el periodo del dashboard o None para todo el historial."""
+    ref_day = today or datetime.date.today()
+    p = (period or "14d").strip().lower()
+    if p == "all":
+        return None
+    if p == "hoy":
+        return ref_day.strftime("%Y-%m-%d")
+    if p == "mes":
+        return ref_day.strftime("%Y-%m-01")
+    days = 7 if p == "7d" else (30 if p == "30d" else 14)
+    return (ref_day - datetime.timedelta(days=days - 1)).strftime("%Y-%m-%d")
+
+
+def get_dashboard_period_stats(
+    empresa_id: int = 1,
+    sucursal_id: Optional[int] = None,
+    period: str = "14d",
+    conn: Optional[DualConnection] = None
+) -> Dict[str, Any]:
+    """
+    Calcula métricas exactas de checadas, presentes, serie diaria y desglose por sucursal
+    para el periodo solicitado sin truncar por el límite de `recent_records`.
+    """
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_conn()
+    try:
+        cutoff_str = _resolve_period_cutoff(period)
+        conds = ["empresa_id = ?"]
+        params: List[Any] = [empresa_id]
+        if sucursal_id:
+            conds.append("sucursal_id = ?")
+            params.append(sucursal_id)
+        if cutoff_str:
+            conds.append("substr(fecha_hora_evento, 1, 10) >= ?")
+            params.append(cutoff_str)
+        where_sql = " AND ".join(conds)
+        p_tup = tuple(params)
+
+        valid_row = conn.execute(
+            f"SELECT COUNT(*) as valid_cnt, COUNT(DISTINCT codigo_empleado) as emp_cnt "
+            f"FROM checadas WHERE {where_sql} AND es_rebote = 0",
+            p_tup
+        ).fetchone()
+        total_row = conn.execute(
+            f"SELECT COUNT(*) as total_cnt FROM checadas WHERE {where_sql}",
+            p_tup
+        ).fetchone()
+        daily_rows = conn.execute(
+            f"SELECT substr(fecha_hora_evento, 1, 10) as day_key, COUNT(*) as cnt "
+            f"FROM checadas WHERE {where_sql} AND es_rebote = 0 "
+            f"GROUP BY substr(fecha_hora_evento, 1, 10) ORDER BY day_key ASC",
+            p_tup
+        ).fetchall()
+        daily_counts = {
+            str(r["day_key"]): int(r["cnt"])
+            for r in daily_rows
+            if r["day_key"]
+        }
+
+        hourly_counts: Dict[str, int] = {}
+        if (period or "").strip().lower() == "hoy":
+            hourly_rows = conn.execute(
+                f"SELECT substr(fecha_hora_evento, 12, 2) as hour_key, COUNT(*) as cnt "
+                f"FROM checadas WHERE {where_sql} AND es_rebote = 0 "
+                f"GROUP BY substr(fecha_hora_evento, 12, 2) ORDER BY hour_key ASC",
+                p_tup
+            ).fetchall()
+            hourly_counts = {
+                str(r["hour_key"]): int(r["cnt"])
+                for r in hourly_rows
+                if r["hour_key"] and len(str(r["hour_key"])) == 2
+            }
+
+        b_conds = ["empresa_id = ?", "COALESCE(activo, 1) = 1"]
+        b_params: List[Any] = [empresa_id]
+        if sucursal_id:
+            b_conds.append("id = ?")
+            b_params.append(sucursal_id)
+        branch_rows = conn.execute(
+            f"SELECT id, nombre FROM sucursales WHERE {' AND '.join(b_conds)} ORDER BY id ASC",
+            tuple(b_params)
+        ).fetchall()
+
+        chk_by_b_rows = conn.execute(
+            f"SELECT sucursal_id, COUNT(*) as valid_cnt, COUNT(DISTINCT codigo_empleado) as emp_cnt "
+            f"FROM checadas WHERE {where_sql} AND es_rebote = 0 GROUP BY sucursal_id",
+            p_tup
+        ).fetchall()
+        chk_by_b = {
+            int(r["sucursal_id"] or 0): (int(r["valid_cnt"]), int(r["emp_cnt"]))
+            for r in chk_by_b_rows
+        }
+
+        dev_rows = conn.execute(
+            "SELECT sucursal_id, COUNT(*) as total_cnt, "
+            "SUM(CASE WHEN estado = 'ONLINE' THEN 1 ELSE 0 END) as online_cnt "
+            "FROM relojes WHERE empresa_id = ? GROUP BY sucursal_id",
+            (empresa_id,)
+        ).fetchall()
+        dev_by_b = {
+            int(r["sucursal_id"] or 0): (int(r["total_cnt"] or 0), int(r["online_cnt"] or 0))
+            for r in dev_rows
+        }
+
+        emp_rows = conn.execute(
+            "SELECT sucursal_id, COUNT(*) as cnt FROM empleados WHERE empresa_id = ? GROUP BY sucursal_id",
+            (empresa_id,)
+        ).fetchall()
+        emp_by_b = {int(r["sucursal_id"] or 0): int(r["cnt"] or 0) for r in emp_rows}
+
+        area_rows = conn.execute(
+            "SELECT sucursal_id, COUNT(*) as cnt FROM areas WHERE empresa_id = ? GROUP BY sucursal_id",
+            (empresa_id,)
+        ).fetchall()
+        area_by_b = {int(r["sucursal_id"] or 0): int(r["cnt"] or 0) for r in area_rows}
+
+        by_branch = []
+        for br in branch_rows:
+            bid = int(br["id"])
+            v_cnt, p_cnt = chk_by_b.get(bid, (0, 0))
+            d_tot, d_on = dev_by_b.get(bid, (0, 0))
+            by_branch.append({
+                "id": bid,
+                "nombre": br["nombre"],
+                "valid_checkins": v_cnt,
+                "present_employees": p_cnt,
+                "devices_total": d_tot,
+                "devices_online": d_on,
+                "employees_count": emp_by_b.get(bid, 0),
+                "areas_count": area_by_b.get(bid, 0)
+            })
+
+        return {
+            "period": period,
+            "cutoff_date": cutoff_str,
+            "valid_checkins": int(valid_row["valid_cnt"] or 0) if valid_row else 0,
+            "total_checkins": int(total_row["total_cnt"] or 0) if total_row else 0,
+            "present_employees": int(valid_row["emp_cnt"] or 0) if valid_row else 0,
+            "daily_counts": daily_counts,
+            "hourly_counts": hourly_counts,
+            "by_branch": by_branch
+        }
+    finally:
+        if owns_conn:
+            conn.close()
 
 
 def _empty_email_config() -> Dict[str, Any]:
@@ -3832,6 +5121,91 @@ def update_email_config(data: Dict[str, Any], user_id: Optional[int] = None) -> 
     conn.commit()
     conn.close()
     return get_email_config(mask_password=True)
+
+
+def get_system_email_config(mask_password: bool = False) -> Dict[str, Any]:
+    """
+    Obtiene la configuración SMTP global del sistema (para recuperación de contraseña y notificaciones).
+    Prioriza `config_correo` (id=1), luego variables de entorno `SMTP_USER`/`SMTP_PASS`, y por último
+    la configuración SMTP de un usuario `ADMIN_SAAS` si existiera.
+    """
+    cfg = get_email_config(mask_password=mask_password, user_id=None)
+    if cfg.get("is_configured"):
+        return cfg
+
+    env_user = (getattr(config, "SMTP_USER", "") or "").strip()
+    env_pass = (getattr(config, "SMTP_PASS", "") or "").strip()
+    if env_user and env_pass:
+        env_host = (getattr(config, "SMTP_HOST", "smtp.gmail.com") or "smtp.gmail.com").strip()
+        env_port = int(getattr(config, "SMTP_PORT", 587) or 587)
+        env_sender = (getattr(config, "SMTP_SENDER_NAME", "notificaciones@access.com") or "notificaciones@access.com").strip()
+        env_recip = (getattr(config, "SMTP_DEFAULT_RECIPIENT", "") or "").strip()
+        return {
+            "smtp_host": env_host,
+            "smtp_port": env_port,
+            "smtp_user": env_user,
+            "smtp_password": "••••••••" if mask_password else env_pass,
+            "smtp_password_masked": "••••••••",
+            "has_password": True,
+            "smtp_security": "STARTTLS",
+            "remitente_nombre": env_sender,
+            "remitente_email": env_user,
+            "destinatario_default": env_recip or cfg.get("destinatario_default") or "",
+            "is_configured": True
+        }
+
+    conn = get_conn()
+    admin_rows = conn.execute(
+        "SELECT id FROM usuarios_sistema WHERE rol_sistema = 'ADMIN_SAAS' AND activo = 1 ORDER BY id ASC"
+    ).fetchall()
+    conn.close()
+    for ar in admin_rows:
+        admin_cfg = get_email_config(mask_password=mask_password, user_id=ar["id"])
+        if admin_cfg.get("is_configured"):
+            return admin_cfg
+
+    return cfg
+
+
+def get_admin_notification_email() -> str:
+    """Resuelve el correo al que llegan las solicitudes de aprobación de registro."""
+    env_admin = (getattr(config, "ADMIN_NOTIFICATION_EMAIL", "") or "").strip()
+    if "@" in env_admin:
+        return env_admin
+
+    sys_cfg = get_system_email_config(mask_password=False)
+    for candidate in (sys_cfg.get("destinatario_default"), sys_cfg.get("smtp_user")):
+        c = (candidate or "").strip()
+        if "@" in c:
+            return c
+
+    conn = get_conn()
+    admin_row = conn.execute("""
+        SELECT email FROM usuarios_sistema
+        WHERE rol_sistema = 'ADMIN_SAAS' AND activo = 1
+        ORDER BY id ASC
+        LIMIT 1
+    """).fetchone()
+    conn.close()
+    if admin_row and "@" in str(admin_row["email"] or ""):
+        return str(admin_row["email"]).strip()
+
+    return "poweredbyquodo@gmail.com"
+
+
+def _natural_code_sort_key(val: Any) -> Tuple[Tuple[int, int, str], ...]:
+    """Clave de ordenamiento natural para códigos numéricos y alfanuméricos (ej. 3 < 110002 < TQ001)."""
+    text = str(val or "").strip().lstrip("#")
+    parts = re.split(r"(\d+)", text)
+    key = []
+    for part in parts:
+        if not part:
+            continue
+        if part.isdigit():
+            key.append((0, int(part), ""))
+        else:
+            key.append((1, 0, part.lower()))
+    return tuple(key)
 
 
 def get_report_dataset(
@@ -4008,6 +5382,7 @@ def get_report_dataset(
         total_retardos_global = 0
         total_faltas_global = 0
         total_incompletos_global = 0
+        total_incidencias_comida_global = 0
         total_horas_global = 0.0
 
         for emp in employees_list:
@@ -4052,6 +5427,8 @@ def get_report_dataset(
             retardos_emp = 0
             minutos_retardo_total = 0
             dias_incompletos_emp = 0
+            incidencias_comida_emp = 0
+            minutos_exceso_comida_total = 0
             horas_trabajadas_emp = 0.0
             emp_area_name = emp["area_nombre"] or "General"
             sched = resolve_employee_schedule(
@@ -4072,13 +5449,22 @@ def get_report_dataset(
                 except ValueError:
                     continue
                 day_blocks = sched["bloques_por_dia"].get(day_date.isoweekday(), [])
-                day_eval = evaluate_day_blocks(day_date, day_recs, day_blocks, default_tolerance=tolerancia_emp)
+                day_eval = evaluate_day_blocks(
+                    day_date,
+                    day_recs,
+                    day_blocks,
+                    default_tolerance=tolerancia_emp,
+                    comida_cfg=sched.get("comida")
+                )
 
                 if day_eval["es_retardo"]:
                     retardos_emp += 1
                     minutos_retardo_total += day_eval["minutos_retardo"]
                 if day_eval["es_incompleto"]:
                     dias_incompletos_emp += 1
+                if day_eval.get("es_incidencia_comida"):
+                    incidencias_comida_emp += 1
+                    minutos_exceso_comida_total += int(day_eval.get("comida_exceso_min") or 0)
                 horas_trabajadas_emp += (day_eval["worked_sec"] / 3600.0)
 
                 dias_detalle.append({
@@ -4092,6 +5478,14 @@ def get_report_dataset(
                     "minutos_retardo": day_eval["minutos_retardo"],
                     "es_incompleto": day_eval["es_incompleto"],
                     "es_manual": day_eval["es_manual"],
+                    "comida_activa": day_eval["comida_activa"],
+                    "comida_salida": day_eval["comida_salida"],
+                    "comida_regreso": day_eval["comida_regreso"],
+                    "comida_minutos": day_eval["comida_minutos"],
+                    "comida_permitida_min": day_eval["comida_permitida_min"],
+                    "comida_exceso_min": day_eval["comida_exceso_min"],
+                    "comida_estatus": day_eval["comida_estatus"],
+                    "es_incidencia_comida": day_eval["es_incidencia_comida"],
                     "tiene_incidencia": day_eval["tiene_incidencia"],
                     "tipos_incidencia": day_eval["tipos_incidencia"],
                     "nota_incidencia": day_eval["nota_incidencia"],
@@ -4127,6 +5521,7 @@ def get_report_dataset(
             total_retardos_global += retardos_emp
             total_faltas_global += faltas_emp
             total_incompletos_global += dias_incompletos_emp
+            total_incidencias_comida_global += incidencias_comida_emp
             total_horas_global += horas_trabajadas_emp
 
             first_check = validas[0]["fecha_hora_evento"].replace("T", " ")[:19] if validas else "Sin registro"
@@ -4149,6 +5544,8 @@ def get_report_dataset(
             else:
                 status_str = "ASISTENCIA PUNTUAL"
 
+            turno_display = clean_turno_label(emp["turno"], sched)
+
             emp_summary_rows.append({
                 "codigo_empleado": emp["codigo_empleado"],
                 "nombre": emp["nombre"],
@@ -4156,7 +5553,7 @@ def get_report_dataset(
                 "sucursal_base_nombre": branches_map.get(int(emp["sucursal_id"] or 0), "Sin sucursal"),
                 "area_nombre": emp["area_nombre"],
                 "puesto": emp["puesto"],
-                "turno": emp["turno"],
+                "turno": turno_display,
                 "horario_id": sched["horario_id"],
                 "horario_nombre": sched["horario_nombre"],
                 "horario_origen": sched["origen"],
@@ -4175,6 +5572,8 @@ def get_report_dataset(
                 "metodo_preferido": metodo_preferido,
                 "estatus": status_str,
                 "minutos_retardo_total": minutos_retardo_total,
+                "incidencias_comida": incidencias_comida_emp,
+                "minutos_exceso_comida_total": minutos_exceso_comida_total,
                 "tolerancia_min": tolerancia_emp,
                 "horario_esperado": horario_esperado,
                 "horario_detalle": horario_detalle,
@@ -4182,6 +5581,7 @@ def get_report_dataset(
                 "dias_detalle": dias_detalle
             })
 
+        emp_summary_rows.sort(key=lambda r: _natural_code_sort_key(r.get("codigo_empleado")))
         conn.close()
         return {
             "type": "empleados",
@@ -4195,6 +5595,7 @@ def get_report_dataset(
                 "total_retardos": total_retardos_global,
                 "total_faltas": total_faltas_global,
                 "total_incompletos": total_incompletos_global,
+                "total_incidencias_comida": total_incidencias_comida_global,
                 "total_horas_trabajadas": round(total_horas_global, 1),
                 "promedio_horas": round(total_horas_global / max(sum(1 for e in emp_summary_rows if e["total_validas"] > 0), 1), 1)
             },
@@ -4242,7 +5643,18 @@ def get_report_dataset(
             users_set = set(str(r["codigo_empleado"]) for r in c_rows)
             total_events_period += len(c_rows)
 
-            last_ev = c_rows[0]["fecha_hora_evento"].replace("T", " ")[:19] if c_rows else (clk["ultima_sincronizacion"] or "Sin actividad")
+            last_sync_raw = str(clk["ultima_sincronizacion"] or "").replace("T", " ")[:19].strip()
+            if not last_sync_raw:
+                if c_rows and c_rows[0]["fecha_hora_evento"]:
+                    last_sync_raw = str(c_rows[0]["fecha_hora_evento"]).replace("T", " ")[:19].strip()
+                else:
+                    latest_any = conn.execute(
+                        "SELECT fecha_hora_evento FROM checadas WHERE empresa_id = ? AND reloj_nombre = ? ORDER BY fecha_hora_evento DESC LIMIT 1",
+                        (empresa_id, clk_name)
+                    ).fetchone()
+                    if latest_any and latest_any["fecha_hora_evento"]:
+                        last_sync_raw = str(latest_any["fecha_hora_evento"]).replace("T", " ")[:19].strip()
+            ultimo_envio = last_sync_raw or "Sin envíos"
 
             clock_rows.append({
                 "id": clk["id"],
@@ -4260,21 +5672,26 @@ def get_report_dataset(
                 "validas": validas,
                 "rebotes": rebotes,
                 "usuarios_distintos": len(users_set),
-                "ultima_actividad": last_ev
+                "ultima_actividad": ultimo_envio,
+                "ultimo_envio": ultimo_envio
             })
 
         conn.close()
+        latest_global_send = max(
+            (c["ultimo_envio"] for c in clock_rows if c["ultimo_envio"] != "Sin envíos"),
+            default="Sin envíos"
+        )
         return {
             "type": "relojes",
             "title": "Auditoría de Terminales y Relojes Checadores",
             "summary": {
                 "total_relojes": len(relojes_list),
-                "relojes_online": sum(1 for c in relojes_list if c["estado"] == "ONLINE"),
+                "ultimo_envio": latest_global_send,
                 "eventos_periodo": total_events_period,
                 "validas_periodo": sum(c["validas"] for c in clock_rows),
                 "rebotes_periodo": sum(c["rebotes"] for c in clock_rows)
             },
-            "headers": ["Reloj", "IP", "Modelo", "Ubicación", "Eventos", "Válidas", "Rebotes", "Usuarios", "Último Evento", "Estado"],
+            "headers": ["Reloj", "IP", "Modelo", "Ubicación", "Eventos", "Válidas", "Rebotes", "Usuarios", "Último Envío"],
             "data": clock_rows
         }
 
@@ -4499,7 +5916,13 @@ def generate_contpaqi_txt(
                         emp_incidences.append((cmap["falta"], 1.00, fecha_dd_mm_aaaa))
                 continue
 
-            day_eval = evaluate_day_blocks(d, day_recs, day_blocks, default_tolerance=tol_min)
+            day_eval = evaluate_day_blocks(
+                d,
+                day_recs,
+                day_blocks,
+                default_tolerance=tol_min,
+                comida_cfg=sched.get("comida")
+            )
             if day_eval["es_retardo"]:
                 emp_incidences.append((cmap["retardo"], 1.00, fecha_dd_mm_aaaa))
             if day_blocks and day_eval["extra_sec"] >= 1800:

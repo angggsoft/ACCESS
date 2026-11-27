@@ -1,8 +1,10 @@
 // Component: ViewEmpleados
 // Directorio de Empleados por Sucursal (Enrolamiento Físico en Reloj + Auto-Descubrimiento Push)
 
-import { ref, computed, onMounted, onUnmounted } from 'vue';
-import ModalBase from './ModalBase.js';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import ModalBase, { morphCollapseHooks } from './ModalBase.js';
+import HeaderSelect from './HeaderSelect.js';
+import { confirmDialog } from './ModalConfirm.js';
 import ScheduleBlocksEditor from './ScheduleBlocksEditor.js';
 
 const WEEK_DAYS = [
@@ -17,7 +19,7 @@ const WEEK_DAYS = [
 
 export default {
   name: 'ViewEmpleados',
-  components: { ModalBase, ScheduleBlocksEditor },
+  components: { ModalBase, HeaderSelect, ScheduleBlocksEditor },
   props: {
     employees: { type: Array, default: () => [] },
     areas: { type: Array, default: () => [] },
@@ -33,9 +35,23 @@ export default {
     const searchQuery = ref('');
     const selectedBranchFilter = ref('all');
     const selectedArea = ref('all');
+    const selectedStatusFilter = ref('all'); // 'all' | 'unnamed' | 'named' | 'no_biometrics'
+
+    const SORT_OPTIONS = [
+      { key: 'codigo_empleado', label: 'ID Reloj', type: 'code' },
+      { key: 'nombre', label: 'Colaborador', type: 'text' },
+      { key: 'area_nombre', label: 'Área', type: 'text' },
+      { key: 'sucursal_base_nombre', label: 'Sucursal Base', type: 'text' },
+      { key: 'tiene_huella', label: 'Huella', type: 'bool' },
+      { key: 'tiene_rostro', label: 'Rostro', type: 'bool' },
+      { key: 'sin_nombre', label: 'Sin nombre asignado', type: 'bool' }
+    ];
+    const sortKey = ref('codigo_empleado');
+    const sortDir = ref('asc');
 
     const isEmpModalOpen = ref(false);
     const isSaving = ref(false);
+    const isDeleting = ref(false);
     const hasCustomBlocks = ref(false);
     const isEmpAreaDropdownOpen = ref(false);
     const isEmpScheduleDropdownOpen = ref(false);
@@ -44,13 +60,37 @@ export default {
     const isSavingNewSchedule = ref(false);
     const justSavedEmpSchedule = ref(null);
 
+    const LUNCH_DURATION_PRESETS = [30, 45, 60, 90];
     const newScheduleForm = ref({
       id: null,
       nombre: '',
       descripcion: '',
       tolerancia_min: 10,
+      es_predeterminado: false,
+      comida_activa: false,
+      comida_modo: 'duracion',
+      comida_inicio: '14:00',
+      comida_fin: '15:00',
+      comida_duracion_min: 60,
+      comida_tolerancia_min: 10,
       bloques: []
     });
+
+    const computedNewLunchMinutes = computed(() => {
+      const s = String(newScheduleForm.value.comida_inicio || '').split(':').map(Number);
+      const e = String(newScheduleForm.value.comida_fin || '').split(':').map(Number);
+      if (s.length < 2 || e.length < 2 || !Number.isFinite(s[0]) || !Number.isFinite(e[0])) return 0;
+      const diff = (e[0] * 60 + e[1]) - (s[0] * 60 + s[1]);
+      return diff > 0 ? diff : 0;
+    });
+
+    function setNewLunchDuration(val) {
+      newScheduleForm.value.comida_duracion_min = Math.max(15, Math.min(240, Math.round(Number(val) || 60)));
+    }
+
+    function setNewLunchTolerance(val) {
+      newScheduleForm.value.comida_tolerancia_min = Math.max(0, Math.min(120, Math.round(Number(val) || 0)));
+    }
 
     const empForm = ref({
       codigo_empleado: '',
@@ -59,7 +99,7 @@ export default {
       sucursal_id: null,
       area_nombre: 'General',
       puesto: 'Colaborador',
-      turno: 'Matutino (08:00 - 17:00)',
+      turno: 'Matutino',
       horario_mode: 'area',
       horario_id: null,
       horario_tolerancia_min: 10,
@@ -110,6 +150,38 @@ export default {
       return out;
     });
 
+    const branchFilterOptions = computed(() => [
+      { value: 'all', label: 'Todas las Sucursales', subtitle: 'Consolidado de la empresa', icon: 'ph-buildings' },
+      ...(props.branches || []).map(b => ({
+        value: b.id,
+        label: b.nombre,
+        subtitle: b.ubicacion || b.codigo || 'Sucursal',
+        icon: 'ph-map-pin'
+      }))
+    ]);
+
+    const areaFilterOptions = computed(() => [
+      { value: 'all', label: 'Todas las Áreas', subtitle: 'Todos los departamentos', icon: 'ph-stack' },
+      ...filterAreaOptions.value.map(aName => ({
+        value: aName,
+        label: aName,
+        icon: 'ph-tag'
+      }))
+    ]);
+
+    const statusFilterOptions = [
+      { value: 'all', label: 'Todos los Estados', subtitle: 'Catálogo completo', icon: 'ph-users-three' },
+      { value: 'unnamed', label: 'Sin nombre asignado', subtitle: 'Pendientes de nombrar', icon: 'ph-user-circle-minus' },
+      { value: 'named', label: 'Con nombre asignado', subtitle: 'Colaboradores nombrados', icon: 'ph-user-check' },
+      { value: 'no_biometrics', label: 'Sin huella ni rostro', subtitle: 'Sin biometría registrada', icon: 'ph-fingerprint' }
+    ];
+
+    const sortSelectOptions = SORT_OPTIONS.map(opt => ({
+      value: opt.key,
+      label: opt.label,
+      icon: 'ph-arrows-down-up'
+    }));
+
     const modalAreas = computed(() => {
       const targetSuc = empForm.value.sucursal_id || props.sucursalId;
       const byBranch = targetSuc
@@ -129,7 +201,9 @@ export default {
     const defaultBranchSchedule = computed(() => {
       const list = modalSchedules.value || [];
       if (!list.length) return justSavedEmpSchedule.value || null;
-      return list.find(s => String(s.nombre || '').toLowerCase().includes('matutino')) || list[0];
+      return list.find(s => Boolean(s.es_predeterminado))
+        || list.find(s => String(s.nombre || '').toLowerCase().includes('matutino'))
+        || list[0];
     });
 
     const selectedAreaInfo = computed(() => {
@@ -226,9 +300,34 @@ export default {
         nombre: '',
         descripcion: '',
         tolerancia_min: 10,
+        es_predeterminado: !(modalSchedules.value && modalSchedules.value.length),
+        comida_activa: false,
+        comida_modo: 'duracion',
+        comida_inicio: '14:00',
+        comida_fin: '15:00',
+        comida_duracion_min: 60,
+        comida_tolerancia_min: 10,
         bloques: defaultEmployeeBlocks()
       };
       isCreatingScheduleInEmpModal.value = true;
+    }
+
+    async function toggleNewScheduleDefault() {
+      if (newScheduleForm.value.es_predeterminado) {
+        newScheduleForm.value.es_predeterminado = false;
+        return;
+      }
+      const targetName = newScheduleForm.value.nombre.trim() || 'Este horario';
+      const ok = await confirmDialog({
+        title: '¿Activar como horario predeterminado?',
+        message: `"${targetName}" pasará a ser el horario predeterminado de la sucursal.`,
+        detail: 'Las nuevas áreas y colaboradores sin horario específico tomarán este horario automáticamente.',
+        variant: 'info',
+        confirmLabel: 'Sí, activar predeterminado'
+      });
+      if (ok) {
+        newScheduleForm.value.es_predeterminado = true;
+      }
     }
 
     function closeCreateScheduleInEmpModal() {
@@ -436,21 +535,93 @@ export default {
       }
     }
 
+    function compareEmpValues(aVal, bVal, type) {
+      if (type === 'bool') {
+        return (aVal ? 1 : 0) - (bVal ? 1 : 0);
+      }
+      const sa = String(aVal ?? '').replace(/^#/, '').trim();
+      const sb = String(bVal ?? '').replace(/^#/, '').trim();
+      return sa.localeCompare(sb, 'es', { numeric: true, sensitivity: 'base' });
+    }
+
+    function toggleSort(key) {
+      if (sortKey.value === key) {
+        sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+      } else {
+        sortKey.value = key;
+        const opt = SORT_OPTIONS.find(o => o.key === key);
+        sortDir.value = (opt && opt.type === 'bool') ? 'desc' : 'asc';
+      }
+    }
+
+    function toggleSortDir() {
+      sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+    }
+
+    function sortIconClass(key) {
+      if (sortKey.value !== key) return 'ph-arrows-down-up text-charcoal-300';
+      return sortDir.value === 'asc' ? 'ph-caret-up text-charcoal-900' : 'ph-caret-down text-charcoal-900';
+    }
+
+    const hasActiveFilters = computed(() => {
+      return Boolean(
+        searchQuery.value.trim() ||
+        selectedBranchFilter.value !== 'all' ||
+        selectedArea.value !== 'all' ||
+        selectedStatusFilter.value !== 'all' ||
+        sortKey.value !== 'codigo_empleado' ||
+        sortDir.value !== 'asc'
+      );
+    });
+
+    function resetFilters() {
+      searchQuery.value = '';
+      selectedBranchFilter.value = 'all';
+      selectedArea.value = 'all';
+      selectedStatusFilter.value = 'all';
+      sortKey.value = 'codigo_empleado';
+      sortDir.value = 'asc';
+    }
+
+    watch(selectedBranchFilter, () => {
+      if (selectedArea.value !== 'all' && !filterAreaOptions.value.includes(selectedArea.value)) {
+        selectedArea.value = 'all';
+      }
+    });
+
     const filteredEmployees = computed(() => {
-      return props.employees.filter(e => {
+      const filtered = (props.employees || []).filter(e => {
         if (selectedBranchFilter.value !== 'all' && Number(e.sucursal_id) !== Number(selectedBranchFilter.value)) return false;
         if (selectedArea.value !== 'all' && e.area_nombre !== selectedArea.value) return false;
+        if (selectedStatusFilter.value === 'unnamed' && !e.sin_nombre) return false;
+        if (selectedStatusFilter.value === 'named' && e.sin_nombre) return false;
+        if (selectedStatusFilter.value === 'no_biometrics' && (e.tiene_huella || e.tiene_rostro)) return false;
         if (searchQuery.value.trim()) {
           const q = searchQuery.value.toLowerCase();
           return (
             (e.nombre || '').toLowerCase().includes(q) ||
-            String(e.codigo_empleado || '').includes(q) ||
+            String(e.codigo_empleado || '').toLowerCase().includes(q) ||
             String(e.codigo_contpaqi || '').toLowerCase().includes(q) ||
+            (e.area_nombre || '').toLowerCase().includes(q) ||
             (e.puesto || '').toLowerCase().includes(q) ||
             (e.sucursal_base_nombre || '').toLowerCase().includes(q)
           );
         }
         return true;
+      });
+
+      const activeKey = sortKey.value || 'codigo_empleado';
+      const opt = SORT_OPTIONS.find(o => o.key === activeKey);
+      const valType = opt ? opt.type : 'text';
+      const dirFactor = sortDir.value === 'desc' ? -1 : 1;
+
+      return [...filtered].sort((a, b) => {
+        const cmp = compareEmpValues(a[activeKey], b[activeKey], valType);
+        if (cmp !== 0) return cmp * dirFactor;
+        if (activeKey !== 'codigo_empleado') {
+          return compareEmpValues(a.codigo_empleado, b.codigo_empleado, 'code');
+        }
+        return 0;
       });
     });
 
@@ -474,7 +645,7 @@ export default {
         sucursal_id: targetSucId,
         area_nombre: emp.area_nombre || modalAreas.value[0]?.nombre || 'General',
         puesto: emp.puesto || 'Colaborador',
-        turno: emp.turno || 'Matutino (08:00 - 17:00)',
+        turno: emp.turno || 'Matutino',
         horario_mode: mode === 'personalizado' ? 'plantilla' : mode,
         horario_id: (mode === 'plantilla' && emp.horario_id) ? Number(emp.horario_id) : (defaultBranchSchedule.value?.id || modalSchedules.value[0]?.id || null),
         horario_tolerancia_min: emp.horario_tolerancia_min ?? 10,
@@ -510,7 +681,7 @@ export default {
           sucursal_id: targetSucId,
           area_nombre: defaultArea?.nombre || 'General',
           puesto: 'Colaborador',
-          turno: 'Matutino (08:00 - 17:00)',
+          turno: 'Matutino',
           horario_mode: 'area',
           horario_id: defaultBranchSchedule.value?.id || modalSchedules.value[0]?.id || null,
           horario_tolerancia_min: defaultArea?.tolerancia_min ?? 10,
@@ -563,17 +734,77 @@ export default {
       }
     }
 
+    const isEditingExistingEmp = computed(() => {
+      const code = String(empForm.value.codigo_empleado || '').trim();
+      if (!code) return false;
+      return (props.employees || []).some(e => String(e.codigo_empleado) === code);
+    });
+
+    async function deleteEmployee() {
+      const code = String(empForm.value.codigo_empleado || '').trim();
+      if (!code) return;
+      const displayName = (empForm.value.nombre || '').trim() || `Empleado #${code}`;
+      const ok = await confirmDialog({
+        title: '¿Eliminar colaborador del catálogo?',
+        message: `Se eliminará a ${displayName} (#${code}) del catálogo de empleados.`,
+        detail: 'Sus checadas históricas no se borran, pero si vuelve a checar en el reloj se registrará nuevamente.',
+        variant: 'danger',
+        confirmLabel: 'Eliminar colaborador'
+      });
+      if (!ok) return;
+
+      isDeleting.value = true;
+      try {
+        const params = new URLSearchParams();
+        if (props.empresaId) params.set('empresa_id', String(props.empresaId));
+        if (empForm.value.sucursal_id || props.sucursalId) {
+          params.set('sucursal_id', String(empForm.value.sucursal_id || props.sucursalId));
+        }
+        const qs = params.toString();
+        const res = await fetch(`/api/employees/${encodeURIComponent(code)}${qs ? '?' + qs : ''}`, {
+          method: 'DELETE'
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          emit('toast', `Colaborador #${code} eliminado del catálogo`);
+          isEmpModalOpen.value = false;
+          emit('refresh');
+        } else {
+          emit('toast', data.detail || 'No se pudo eliminar al colaborador', 'error');
+        }
+      } catch (e) {
+        emit('toast', 'Error de red al eliminar colaborador', 'error');
+      } finally {
+        isDeleting.value = false;
+      }
+    }
+
     return {
       WEEK_DAYS,
       searchQuery,
       selectedBranchFilter,
       selectedArea,
+      selectedStatusFilter,
+      SORT_OPTIONS,
+      sortKey,
+      sortDir,
+      hasActiveFilters,
+      toggleSort,
+      toggleSortDir,
+      sortIconClass,
+      resetFilters,
       filterAreaOptions,
+      branchFilterOptions,
+      areaFilterOptions,
+      statusFilterOptions,
+      sortSelectOptions,
       modalAreas,
       modalSchedules,
       filteredEmployees,
       isEmpModalOpen,
       isSaving,
+      isDeleting,
+      isEditingExistingEmp,
       empForm,
       defaultBranchSchedule,
       selectedAreaInfo,
@@ -585,7 +816,12 @@ export default {
       isScheduleDetailVisible,
       isCreatingScheduleInEmpModal,
       isSavingNewSchedule,
+      LUNCH_DURATION_PRESETS,
       newScheduleForm,
+      computedNewLunchMinutes,
+      setNewLunchDuration,
+      setNewLunchTolerance,
+      morphCollapseHooks,
       toggleEmpAreaDropdown,
       selectEmpArea,
       toggleEmpScheduleDropdown,
@@ -595,12 +831,14 @@ export default {
       openCreateScheduleInEmpModal,
       closeCreateScheduleInEmpModal,
       setNewScheduleTolerance,
+      toggleNewScheduleDefault,
       saveNewScheduleFromEmpModal,
       setHorarioMode,
       onEmpBranchChange,
       openEditEmployee,
       openEditByCode,
       saveEmployee,
+      deleteEmployee,
       isCsvModalOpen,
       csvFileInputRef,
       selectedCsvFile,
@@ -618,34 +856,81 @@ export default {
     <div class="w-full flex-1 flex flex-col space-y-5 animate-in fade-in duration-150">
 
       <!-- FILTERS & INFO -->
-      <div class="bg-white rounded-3xl p-4 border border-charcoal-200 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div class="relative flex-1 max-w-md">
-          <i class="ph ph-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-charcoal-400"></i>
-          <input
-            v-model="searchQuery"
-            type="text"
-            placeholder="Buscar por nombre, ID de reloj o puesto..."
-            class="w-full pl-10 pr-4 py-2 text-xs bg-offwhite border border-charcoal-200 rounded-full focus:outline-none focus:ring-2 focus:ring-charcoal-900">
-        </div>
+      <div class="bg-white rounded-3xl p-4 border border-charcoal-200 shadow-sm flex flex-col gap-3">
+        <div class="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+          <div class="relative flex-1 max-w-md">
+            <i class="ph ph-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-charcoal-400"></i>
+            <input
+              v-model="searchQuery"
+              type="text"
+              placeholder="Buscar por nombre, ID, CONTPAQi, área o puesto..."
+              class="w-full pl-10 pr-4 py-2 text-xs bg-offwhite border border-charcoal-200 rounded-full focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+          </div>
 
-        <div class="flex items-center gap-2.5 flex-wrap">
-          <span class="text-xs font-semibold text-charcoal-500">Sucursal Base:</span>
-          <select v-model="selectedBranchFilter" class="px-3.5 py-2 rounded-full border border-charcoal-200 text-xs font-semibold bg-white">
-            <option value="all">Todas las Sucursales</option>
-            <option v-for="b in branches" :key="b.id" :value="b.id">{{ b.nombre }}</option>
-          </select>
-          <span class="text-xs font-semibold text-charcoal-500">Área:</span>
-          <select v-model="selectedArea" class="px-3.5 py-2 rounded-full border border-charcoal-200 text-xs font-semibold bg-white">
-            <option value="all">Todas las Áreas</option>
-            <option v-for="aName in filterAreaOptions" :key="aName" :value="aName">{{ aName }}</option>
-          </select>
-          <button
-            type="button"
-            @click="openCsvModal"
-            class="px-4 py-2 rounded-full bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs">
-            <i class="ph ph-file-csv text-sm"></i>
-            <span>Importar / Plantilla CSV</span>
-          </button>
+          <div class="flex items-center gap-2 flex-wrap">
+            <HeaderSelect
+              v-model="selectedBranchFilter"
+              :options="branchFilterOptions"
+              icon="ph-map-pin"
+              ariaLabel="Filtrar por sucursal base"
+              menuWidth="w-64"
+              compact
+            />
+            <HeaderSelect
+              v-model="selectedArea"
+              :options="areaFilterOptions"
+              icon="ph-stack"
+              ariaLabel="Filtrar por área"
+              menuWidth="w-60"
+              compact
+            />
+            <HeaderSelect
+              v-model="selectedStatusFilter"
+              :options="statusFilterOptions"
+              icon="ph-funnel"
+              ariaLabel="Filtrar por estado de registro"
+              menuWidth="w-64"
+              compact
+            />
+
+            <div class="flex items-center gap-1.5">
+              <HeaderSelect
+                v-model="sortKey"
+                :options="sortSelectOptions"
+                icon="ph-arrows-down-up"
+                prefix="Orden:"
+                ariaLabel="Ordenar catálogo por"
+                align="right"
+                menuWidth="w-60"
+                compact
+              />
+              <button
+                type="button"
+                @click="toggleSortDir"
+                :title="sortDir === 'asc' ? 'Orden ascendente (clic para descendente)' : 'Orden descendente (clic para ascendente)'"
+                class="h-9 px-3 rounded-2xl border border-charcoal-200 hover:border-charcoal-300 bg-white hover:bg-charcoal-50 text-xs font-bold text-charcoal-800 inline-flex items-center gap-1.5 cursor-pointer transition-all shadow-xs">
+                <i :class="['ph text-sm text-charcoal-600', sortDir === 'asc' ? 'ph-sort-ascending' : 'ph-sort-descending']"></i>
+                <span>{{ sortDir === 'asc' ? 'Asc' : 'Desc' }}</span>
+              </button>
+            </div>
+
+            <button
+              v-if="hasActiveFilters"
+              type="button"
+              @click="resetFilters"
+              class="h-9 px-3 rounded-2xl border border-charcoal-200 bg-offwhite hover:bg-charcoal-100 text-charcoal-600 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors">
+              <i class="ph ph-arrow-counter-clockwise text-sm"></i>
+              <span>Limpiar</span>
+            </button>
+
+            <button
+              type="button"
+              @click="openCsvModal"
+              class="h-9 px-4 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs">
+              <i class="ph ph-file-csv text-sm"></i>
+              <span>Importar / Plantilla CSV</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -657,20 +942,32 @@ export default {
             {{ employees.length === 0 ? 'Sin colaboradores registrados en esta empresa' : 'No hay colaboradores que coincidan con el filtro' }}
           </p>
           <p class="text-[11px] text-charcoal-400 mt-1 max-w-sm">
-            {{ employees.length === 0 ? 'Los colaboradores se registrarán automáticamente como "Empleado #ID" al realizar su primera checada en cualquier reloj de la empresa.' : 'Prueba ajustando el texto de búsqueda, sucursal base o el área seleccionada.' }}
+            {{ employees.length === 0 ? 'Los colaboradores se registrarán automáticamente como "Empleado #ID" al realizar su primera checada en cualquier reloj de la empresa.' : 'Prueba ajustando el texto de búsqueda, sucursal base, área o estado seleccionado.' }}
           </p>
         </div>
 
         <div v-else class="overflow-x-auto">
           <table class="w-full text-left border-collapse">
             <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50">
-                <th class="py-3.5 px-6">ID Reloj</th>
-                <th class="py-3.5 px-4">Colaborador</th>
-                <th class="py-3.5 px-4">Área y Horario</th>
-                <th class="py-3.5 px-4">Huella (Reloj Local)</th>
-                <th class="py-3.5 px-4">Rostro (Reloj Local)</th>
-                <th class="py-3.5 px-4">Sucursal Base</th>
+              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+                <th @click="toggleSort('codigo_empleado')" class="py-3.5 px-6 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">ID Reloj <i :class="['ph text-xs', sortIconClass('codigo_empleado')]"></i></span>
+                </th>
+                <th @click="toggleSort('nombre')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Colaborador <i :class="['ph text-xs', sortIconClass('nombre')]"></i></span>
+                </th>
+                <th @click="toggleSort('area_nombre')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Área y Horario <i :class="['ph text-xs', sortIconClass('area_nombre')]"></i></span>
+                </th>
+                <th @click="toggleSort('tiene_huella')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Huella (Reloj Local) <i :class="['ph text-xs', sortIconClass('tiene_huella')]"></i></span>
+                </th>
+                <th @click="toggleSort('tiene_rostro')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Rostro (Reloj Local) <i :class="['ph text-xs', sortIconClass('tiene_rostro')]"></i></span>
+                </th>
+                <th @click="toggleSort('sucursal_base_nombre')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
+                  <span class="inline-flex items-center gap-1">Sucursal Base <i :class="['ph text-xs', sortIconClass('sucursal_base_nombre')]"></i></span>
+                </th>
                 <th class="py-3.5 px-6 text-right">Gestión RH</th>
               </tr>
             </thead>
@@ -704,17 +1001,17 @@ export default {
                   <div class="font-semibold text-charcoal-900">{{ emp.area_nombre }}</div>
                   <div v-if="emp.horario_origen === 'PERSONALIZADO'" class="mt-0.5 flex items-center gap-1.5 flex-wrap">
                     <span class="px-1.5 py-0.5 rounded bg-[#18181B] text-white text-[9px] font-bold uppercase tracking-wider">Personalizado</span>
-                    <span class="text-[11px] text-charcoal-600 mono-code">{{ emp.horario_resumen || emp.turno }}</span>
+                    <span class="text-[11px] text-charcoal-600 mono-code">{{ emp.horario_es_mixto ? 'Mixto' : (emp.horario_resumen || emp.turno) }}</span>
                   </div>
                   <div v-else-if="emp.horario_origen === 'ASIGNADO'" class="mt-0.5 flex items-center gap-1.5 flex-wrap">
                     <span class="px-1.5 py-0.5 rounded bg-charcoal-100 text-charcoal-800 text-[9px] font-bold uppercase tracking-wider">{{ emp.horario_nombre }}</span>
-                    <span class="text-[11px] text-charcoal-500 mono-code">{{ emp.horario_resumen }}</span>
+                    <span class="text-[11px] text-charcoal-500 mono-code">{{ emp.horario_es_mixto ? 'Mixto' : emp.horario_resumen }}</span>
                   </div>
                   <div v-else-if="emp.horario_origen === 'DEFAULT'" class="text-[11px] text-charcoal-400 mt-0.5">
-                    Por defecto · <span class="mono-code">{{ emp.horario_resumen || emp.turno }}</span>
+                    Por defecto · <span class="mono-code">{{ emp.horario_es_mixto ? 'Mixto' : (emp.horario_resumen || emp.turno) }}</span>
                   </div>
                   <div v-else class="text-[11px] text-charcoal-400 mt-0.5">
-                    Heredado · <span class="mono-code">{{ emp.horario_resumen || emp.turno }}</span>
+                    Heredado · <span class="mono-code">{{ emp.horario_es_mixto ? 'Mixto' : (emp.horario_resumen || emp.turno) }}</span>
                   </div>
                 </td>
                 <td class="py-4 px-4">
@@ -769,11 +1066,23 @@ export default {
         :confirmLabel="isCreatingScheduleInEmpModal
           ? (isSavingNewSchedule ? 'Guardando...' : 'Guardar Horario')
           : (isSaving ? 'Guardando...' : 'Guardar en Catálogo RH')"
-        :confirmDisabled="isCreatingScheduleInEmpModal ? isSavingNewSchedule : isSaving"
+        :confirmDisabled="isCreatingScheduleInEmpModal ? isSavingNewSchedule : (isSaving || isDeleting)"
         :size="isCreatingScheduleInEmpModal ? 'wide' : 'xl'"
         :noScroll="true"
         @close="isCreatingScheduleInEmpModal ? closeCreateScheduleInEmpModal() : (isEmpModalOpen = false)"
         @confirm="isCreatingScheduleInEmpModal ? saveNewScheduleFromEmpModal() : saveEmployee()">
+
+        <template #footer-left>
+          <button
+            v-if="!isCreatingScheduleInEmpModal && isEditingExistingEmp"
+            type="button"
+            :disabled="isDeleting || isSaving"
+            @click="deleteEmployee"
+            class="px-4 py-2.5 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50">
+            <i :class="['ph text-sm', isDeleting ? 'ph-spinner animate-spin' : 'ph-trash']"></i>
+            <span>{{ isDeleting ? 'Eliminando...' : 'Eliminar colaborador' }}</span>
+          </button>
+        </template>
 
         <!-- VISTA 1: MODAL DEL COLABORADOR (MISMO COMPORTAMIENTO QUE EL MODAL DE ÁREA) -->
         <div v-if="!isCreatingScheduleInEmpModal" key="emp-view" class="space-y-4 text-xs animate-in fade-in duration-150">
@@ -968,7 +1277,7 @@ export default {
                           <div
                             class="text-[10px] mono-code mt-0.5 truncate"
                             :class="(empForm.horario_mode === 'plantilla' && Number(empForm.horario_id) === Number(s.id)) ? 'text-white/75' : 'text-charcoal-500'">
-                            {{ s.resumen_corto }} · {{ s.horas_semanales }}h/sem · {{ s.tolerancia_min }}m tol.
+                            {{ s.es_mixto ? ((s.dias_laborales ? String(s.dias_laborales).split(',').filter(Boolean).length + ' días' : 'Flexible')) : s.resumen_corto }} · {{ s.horas_semanales }}h/sem · {{ s.tolerancia_min }}m tol.
                           </div>
                         </div>
                         <i
@@ -1025,10 +1334,17 @@ export default {
                   (Heredado del área {{ empForm.area_nombre }})
                 </span>
               </div>
-              <div class="flex items-center gap-2 mono-code text-[11px]">
+              <div class="flex items-center gap-2 mono-code text-[11px] flex-wrap">
                 <span class="font-bold text-charcoal-900">{{ activePreviewSchedule.horas_semanales }}h / sem</span>
                 <span class="text-charcoal-300">·</span>
                 <span class="font-bold text-emerald-700">{{ activePreviewSchedule.tolerancia_min }} min tolerancia</span>
+                <template v-if="activePreviewSchedule.comida_activa">
+                  <span class="text-charcoal-300">·</span>
+                  <span class="inline-flex items-center gap-1 font-bold text-amber-700">
+                    <i class="ph ph-fork-knife text-xs"></i>
+                    <span>{{ activePreviewSchedule.comida_resumen }}</span>
+                  </span>
+                </template>
               </div>
             </div>
 
@@ -1057,10 +1373,10 @@ export default {
         </div>
 
         <!-- VISTA 2: MODAL DE CREACIÓN DE HORARIO (EL MISMO MODAL SE CONVIERTE AQUÍ AL PULSAR +) -->
-        <div v-else key="emp-schedule-creator" class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start text-xs animate-in fade-in duration-150">
+        <div v-else key="emp-schedule-creator" class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch text-xs animate-in fade-in duration-150">
 
-          <!-- COLUMNA IZQUIERDA (4 cols): IDENTIFICACIÓN Y SLIDER DE TOLERANCIA -->
-          <div class="lg:col-span-4 space-y-3.5">
+          <!-- COLUMNA IZQUIERDA (4 cols): IDENTIFICACIÓN, TOLERANCIA Y COMIDA -->
+          <div class="lg:col-span-4 flex flex-col gap-3.5">
             <div class="p-4 rounded-3xl bg-white border border-charcoal-200 space-y-3.5">
               <div class="flex items-center gap-3 pb-2.5 border-b border-charcoal-100">
                 <span class="w-5 flex items-center justify-center shrink-0">
@@ -1092,6 +1408,24 @@ export default {
                   type="text"
                   placeholder="Ej: L-M-V partido 8-11 y 15-18, M-J tarde"
                   class="w-full h-9 px-3.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+              </div>
+
+              <div class="pt-2.5 border-t border-charcoal-100 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <span class="font-bold text-charcoal-800 block">Horario predeterminado</span>
+                  <span class="text-[11px] text-charcoal-500 block truncate">
+                    {{ newScheduleForm.es_predeterminado ? 'Se asigna por defecto en esta sucursal' : 'Opcional para nuevas áreas y personal' }}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  @click="toggleNewScheduleDefault"
+                  class="w-10 h-5 rounded-full transition-colors relative cursor-pointer shrink-0 flex items-center"
+                  :class="newScheduleForm.es_predeterminado ? 'bg-emerald-600' : 'bg-charcoal-200'">
+                  <span
+                    class="block w-3.5 h-3.5 rounded-full bg-white shadow-xs transition-transform"
+                    :class="newScheduleForm.es_predeterminado ? 'translate-x-[22px]' : 'translate-x-[3px]'"></span>
+                </button>
               </div>
             </div>
 
@@ -1138,20 +1472,141 @@ export default {
               </div>
             </div>
 
-            <!-- Nota informativa de reglas de asistencia -->
-            <div class="p-3.5 rounded-3xl bg-offwhite border border-charcoal-200/80 space-y-1.5 text-[11px] text-charcoal-600">
-              <div class="font-semibold text-charcoal-900 flex items-center gap-3">
-                <span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-info text-lg text-charcoal-400"></i></span>
-                <span>Motor de Jornadas Mixtas y Partidas</span>
+            <!-- Tarjeta Configurable: Horario de Comida -->
+            <div class="p-4 rounded-3xl bg-white border border-charcoal-200">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="w-5 flex items-center justify-center shrink-0">
+                    <i class="ph ph-fork-knife text-lg text-charcoal-400"></i>
+                  </span>
+                  <div class="min-w-0">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">
+                      Horario de Comida
+                    </span>
+                    <span class="text-[11px] text-charcoal-500 block truncate">
+                      {{ newScheduleForm.comida_activa ? 'Registro de salida y regreso activo' : 'No requiere checada de comida' }}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  @click="newScheduleForm.comida_activa = !newScheduleForm.comida_activa"
+                  class="w-10 h-5 rounded-full transition-colors relative cursor-pointer shrink-0 flex items-center"
+                  :class="newScheduleForm.comida_activa ? 'bg-[#18181B]' : 'bg-charcoal-200'">
+                  <span
+                    class="block w-3.5 h-3.5 rounded-full bg-white shadow-xs transition-transform"
+                    :class="newScheduleForm.comida_activa ? 'translate-x-[22px]' : 'translate-x-[3px]'"></span>
+                </button>
               </div>
-              <p class="leading-relaxed">
-                Activa cualquier día y pulsa <b>+ Bloque</b> para turnos partidos. El sistema contabiliza máximo 1 retardo por día y reporta las horas reales trabajadas.
-              </p>
+
+              <Transition
+                :css="false"
+                @before-enter="morphCollapseHooks.onBeforeEnter"
+                @enter="morphCollapseHooks.onEnter"
+                @after-enter="morphCollapseHooks.onAfterEnter"
+                @enter-cancelled="morphCollapseHooks.onEnterCancelled"
+                @before-leave="morphCollapseHooks.onBeforeLeave"
+                @leave="morphCollapseHooks.onLeave"
+                @after-leave="morphCollapseHooks.onAfterLeave"
+                @leave-cancelled="morphCollapseHooks.onLeaveCancelled">
+                <div v-if="newScheduleForm.comida_activa" class="origin-top">
+                  <div class="mt-3 pt-3 border-t border-charcoal-100 space-y-3">
+                    <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-charcoal-100/80">
+                      <button
+                        type="button"
+                        @click="newScheduleForm.comida_modo = 'duracion'"
+                        class="py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer"
+                        :class="newScheduleForm.comida_modo === 'duracion' ? 'bg-white text-charcoal-900 shadow-2xs' : 'text-charcoal-600 hover:text-charcoal-900'">
+                        Por tiempo (min)
+                      </button>
+                      <button
+                        type="button"
+                        @click="newScheduleForm.comida_modo = 'bloque'"
+                        class="py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer"
+                        :class="newScheduleForm.comida_modo === 'bloque' ? 'bg-white text-charcoal-900 shadow-2xs' : 'text-charcoal-600 hover:text-charcoal-900'">
+                        Bloque horario
+                      </button>
+                    </div>
+
+                    <Transition name="morph-label-swap" mode="out-in">
+                      <div v-if="newScheduleForm.comida_modo === 'duracion'" key="emp-lunch-dur" class="space-y-2">
+                        <div class="flex items-center justify-between">
+                          <span class="text-[11px] font-bold text-charcoal-700">Duración permitida</span>
+                          <span class="mono-code font-bold text-xs text-charcoal-900">{{ newScheduleForm.comida_duracion_min }} min</span>
+                        </div>
+                        <div class="grid grid-cols-4 gap-1.5">
+                          <button
+                            v-for="preset in LUNCH_DURATION_PRESETS"
+                            :key="'emp-lunch-p-' + preset"
+                            type="button"
+                            @click="setNewLunchDuration(preset)"
+                            class="py-1 rounded-lg text-[11px] mono-code font-bold border transition-colors cursor-pointer"
+                            :class="Number(newScheduleForm.comida_duracion_min) === preset
+                              ? 'bg-[#18181B] text-white border-[#18181B]'
+                              : 'bg-white hover:bg-charcoal-50 text-charcoal-700 border-charcoal-200'">
+                            {{ preset }}m
+                          </button>
+                        </div>
+                        <input
+                          type="range"
+                          min="15"
+                          max="120"
+                          step="5"
+                          :value="newScheduleForm.comida_duracion_min"
+                          @input="setNewLunchDuration($event.target.value)"
+                          class="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#18181B] bg-charcoal-200" />
+                      </div>
+
+                      <div v-else key="emp-lunch-blk" class="space-y-2">
+                        <div class="grid grid-cols-2 gap-2">
+                          <div>
+                            <label class="block text-[10px] font-bold uppercase tracking-wider text-charcoal-400 mb-1">Inicio</label>
+                            <input
+                              v-model="newScheduleForm.comida_inicio"
+                              type="time"
+                              class="w-full h-8 px-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
+                          </div>
+                          <div>
+                            <label class="block text-[10px] font-bold uppercase tracking-wider text-charcoal-400 mb-1">Fin</label>
+                            <input
+                              v-model="newScheduleForm.comida_fin"
+                              type="time"
+                              class="w-full h-8 px-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
+                          </div>
+                        </div>
+                        <div class="flex items-center justify-between text-[11px]">
+                          <span class="text-charcoal-500">Duración del bloque:</span>
+                          <span
+                            class="mono-code font-bold"
+                            :class="computedNewLunchMinutes >= 15 ? 'text-charcoal-900' : 'text-rose-600'">
+                            {{ computedNewLunchMinutes >= 15 ? (computedNewLunchMinutes + ' min') : 'Rango inválido' }}
+                          </span>
+                        </div>
+                      </div>
+                    </Transition>
+
+                    <div class="space-y-1">
+                      <div class="flex items-center justify-between text-[11px]">
+                        <span class="font-semibold text-charcoal-700">Tolerancia de regreso</span>
+                        <span class="mono-code font-bold text-emerald-700">+{{ newScheduleForm.comida_tolerancia_min }} min</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="30"
+                        step="1"
+                        :value="newScheduleForm.comida_tolerancia_min"
+                        @input="setNewLunchTolerance($event.target.value)"
+                        class="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#18181B] bg-charcoal-200" />
+                    </div>
+                  </div>
+                </div>
+              </Transition>
             </div>
           </div>
 
-          <!-- COLUMNA DERECHA (8 cols): MATRIZ SEMANAL COMPACTA SIN SCROLL -->
-          <div class="lg:col-span-8">
+          <!-- COLUMNA DERECHA (8 cols): MATRIZ SEMANAL EXTENDIDA A TODO EL ALTO -->
+          <div class="lg:col-span-8 flex flex-col">
             <ScheduleBlocksEditor v-model="newScheduleForm.bloques" />
           </div>
 

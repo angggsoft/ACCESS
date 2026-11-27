@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ACCESS — Bienvenido</title>
+  <title>Access by quodo</title>
   
   <!-- Favicons Dinámicos / Adaptativos según el tema (Modo Claro vs Modo Oscuro) -->
   <link id="favicon-svg" rel="icon" type="image/svg+xml" href="/assets/access.svg?v=3">
@@ -36,6 +36,13 @@
   <link href="https://fonts.cdnfonts.com/css/google-sans" rel="stylesheet">
 
   <!-- Tailwind CSS CDN -->
+  <script>
+    const _origWarn = console.warn;
+    console.warn = function(...args) {
+      if (args[0] && typeof args[0] === 'string' && args[0].includes('cdn.tailwindcss.com')) return;
+      _origWarn.apply(console, args);
+    };
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Phosphor Icons CDN -->
   <script src="https://unpkg.com/@phosphor-icons/web"></script>
@@ -73,109 +80,722 @@
       vertical-align: middle;
       line-height: 1;
     }
+    @keyframes cardStateIn {
+      from {
+        opacity: 0;
+        transform: translateY(6px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    .card-state-enter {
+      animation: cardStateIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    /* GOOEY TOOLTIP (System Liquid Metaball Tooltip) */
+    .gooey-tooltip-shadow-wrap {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      filter: drop-shadow(0 0 1px rgba(24, 24, 27, 0.16)) drop-shadow(0 12px 24px rgba(24, 24, 27, 0.12)) drop-shadow(0 3px 8px rgba(24, 24, 27, 0.06));
+    }
+    .gooey-tooltip-bg {
+      position: absolute;
+      pointer-events: none;
+    }
+    .gooey-tooltip-body {
+      position: absolute;
+      border-radius: 14px;
+      background-color: var(--gooey-bg, #FFFFFF);
+      opacity: 0;
+      transition:
+        transform 340ms cubic-bezier(0.34, 1.45, 0.64, 1),
+        opacity 150ms ease;
+      will-change: transform, opacity;
+    }
+    .gooey-tooltip-neck {
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      border-radius: 9999px;
+      background-color: var(--gooey-bg, #FFFFFF);
+      opacity: 0;
+      transition:
+        transform 360ms cubic-bezier(0.34, 1.55, 0.64, 1),
+        opacity 140ms ease;
+      will-change: transform, opacity;
+    }
+    .gooey-tooltip-drop {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      border-radius: 9999px;
+      background-color: var(--gooey-bg, #FFFFFF);
+      opacity: 0;
+      transition:
+        transform 400ms cubic-bezier(0.34, 1.65, 0.64, 1) 20ms,
+        opacity 160ms ease 20ms;
+      will-change: transform, opacity;
+    }
+    .gooey-tooltip-content {
+      opacity: 0;
+      transition:
+        opacity 200ms cubic-bezier(0.16, 1, 0.3, 1) 45ms,
+        transform 280ms cubic-bezier(0.34, 1.35, 0.64, 1) 30ms;
+      will-change: transform, opacity;
+    }
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-bg { top: -18px; right: -18px; bottom: -18px; left: -34px; }
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-body { top: 18px; right: 18px; bottom: 18px; left: 34px; transform-origin: left center; transform: translateX(-20px) scale(0.62, 0.84); }
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-neck { left: 25px; top: calc(18px + var(--gooey-arrow-y, 20px)); margin-top: -8px; transform: translateX(-8px) scale(0.5); }
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-drop { left: 16px; top: calc(18px + var(--gooey-arrow-y, 20px)); margin-top: -5px; transform: translateX(4px) scale(0.35); }
+    .gooey-tooltip-stage.placement-right .gooey-tooltip-content { transform: translateX(-10px) scale(0.95); transform-origin: left center; }
+
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-bg { top: -34px; right: -18px; bottom: -18px; left: -18px; }
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-body { top: 34px; right: 18px; bottom: 18px; left: 18px; transform-origin: top center; transform: translateY(-16px) scale(0.84, 0.62); }
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-neck { top: 25px; left: calc(18px + var(--gooey-arrow-x, 100px)); margin-left: -8px; transform: translateY(-8px) scale(0.5); }
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-drop { top: 16px; left: calc(18px + var(--gooey-arrow-x, 100px)); margin-left: -5px; transform: translateY(4px) scale(0.35); }
+    .gooey-tooltip-stage.placement-bottom .gooey-tooltip-content { transform: translateY(-8px) scale(0.95); transform-origin: top center; }
+
+    .gooey-tooltip-stage.is-open .gooey-tooltip-body,
+    .gooey-tooltip-stage.is-open .gooey-tooltip-neck,
+    .gooey-tooltip-stage.is-open .gooey-tooltip-drop,
+    .gooey-tooltip-stage.is-open .gooey-tooltip-content {
+      transform: translate(0, 0) scale(1);
+      opacity: 1;
+    }
+    .gooey-tooltip-stage.is-closing .gooey-tooltip-body { opacity: 0; transition: transform 180ms cubic-bezier(0.4, 0, 1, 1), opacity 150ms ease 20ms; }
+    .gooey-tooltip-stage.is-closing .gooey-tooltip-neck { opacity: 0; transition: transform 160ms cubic-bezier(0.4, 0, 1, 1), opacity 140ms ease; }
+    .gooey-tooltip-stage.is-closing .gooey-tooltip-drop { opacity: 0; transition: transform 140ms cubic-bezier(0.4, 0, 1, 1), opacity 120ms ease; }
+    .gooey-tooltip-stage.is-closing .gooey-tooltip-content { opacity: 0; transition: opacity 110ms ease, transform 140ms ease; }
+    .gooey-tooltip-stage.placement-right.is-closing .gooey-tooltip-body { transform: translateX(-16px) scale(0.72, 0.88); }
+    .gooey-tooltip-stage.placement-bottom.is-closing .gooey-tooltip-body { transform: translateY(-12px) scale(0.88, 0.72); }
   </style>
 </head>
-<body class="min-h-screen flex flex-col items-center justify-center p-4 sm:p-6 bg-[#FAFAFA]">
+<body class="relative min-h-screen flex flex-col items-center justify-center p-4 sm:p-6 bg-[#ECEEF2] overflow-y-auto overflow-x-hidden">
+
+  <!-- 3D PARTICLE NETWORK SPHERE BACKGROUND -->
+  <div aria-hidden="true" class="pointer-events-none fixed inset-0 z-0 overflow-hidden" style="background: radial-gradient(ellipse at 50% 45%, #FFFFFF 0%, #EEF1F5 55%, #DDE2E9 100%);">
+    <canvas id="sphereCanvas" class="w-full h-full block"></canvas>
+  </div>
+
+  <!-- ACCESS LOGO (Above Card) -->
+  <div class="relative z-10 mb-7 flex items-center justify-center select-none animate-in fade-in duration-200">
+    <img src="/assets/access_extended.svg" alt="Access" class="h-10 w-auto object-contain">
+  </div>
 
   <!-- MAIN CARD CONTAINER (Login) -->
-  <main class="w-full max-w-[360px] bg-white rounded-3xl p-8 sm:p-9 shadow-[0_10px_35px_rgba(0,0,0,0.05)] border border-gray-100 flex flex-col items-center animate-in fade-in zoom-in-95 duration-200">
-    
-    <!-- ACCESS LOGO -->
-    <div class="mb-7 mt-3 flex items-center justify-center">
-      <img src="/assets/access_extended.svg" alt="Access" class="h-10 w-auto object-contain">
-    </div>
+  <main class="relative z-10 w-full max-w-[380px] bg-white/95 backdrop-blur-sm rounded-3xl p-8 sm:p-9 shadow-[0_18px_50px_rgba(15,23,42,0.08)] border border-white flex flex-col items-center animate-in fade-in zoom-in-95 duration-200">
 
-    <!-- WELCOME TITLE -->
-    <h1 class="text-xl font-bold text-gray-900 mb-1 text-center tracking-tight">
-      Bienvenido
-    </h1>
-    <p class="text-xs text-gray-400 mb-5 text-center">
-      Asistencia Biométrica y Pre-Nómina ISAPI
-    </p>
+    <!-- STATE 1: LOGIN -->
+    <div id="stateLogin" class="w-full flex flex-col items-center">
+      <!-- WELCOME TITLE -->
+      <h1 class="text-xl font-bold text-gray-900 mb-6 text-center tracking-tight">
+        Bienvenido
+      </h1>
 
-    <!-- ALERT ERROR NOTIFICATION -->
-    <div id="loginError" class="hidden w-full mb-4 p-3.5 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-2xl flex items-center gap-2.5 animate-in fade-in duration-200">
-      <i class="ph ph-warning-circle text-lg shrink-0 text-rose-600"></i>
-      <span id="loginErrorMsg" class="font-medium">Usuario o contraseña incorrectos.</span>
-    </div>
-
-    <!-- LOGIN FORM -->
-    <form id="loginForm" onsubmit="handleLogin(event)" class="w-full space-y-4">
-      
-      <!-- INPUT 1: USUARIO / CORREO -->
-      <div class="relative">
-        <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
-          <i class="ph ph-user text-lg"></i>
-        </div>
-        <input 
-          type="text" 
-          id="emailInput" 
-          value="" 
-          required
-          placeholder="Usuario o correo electrónico..."
-          class="w-full pl-11 pr-4 py-3.5 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+      <!-- ALERT SUCCESS NOTIFICATION -->
+      <div id="loginSuccess" class="hidden w-full mb-4 p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-2xl flex items-center gap-2.5 animate-in fade-in duration-200">
+        <i class="ph ph-check-circle text-lg shrink-0 text-emerald-600"></i>
+        <span id="loginSuccessMsg" class="font-medium">Operación completada.</span>
       </div>
 
-      <!-- INPUT 2: CONTRASEÑA -->
-      <div class="relative">
-        <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
-          <i class="ph ph-key text-lg"></i>
+      <!-- ALERT ERROR NOTIFICATION -->
+      <div id="loginError" class="hidden w-full mb-4 p-3.5 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-2xl flex items-center gap-2.5 animate-in fade-in duration-200">
+        <i class="ph ph-warning-circle text-lg shrink-0 text-rose-600"></i>
+        <span id="loginErrorMsg" class="font-medium">Usuario o contraseña incorrectos.</span>
+      </div>
+
+      <!-- LOGIN FORM -->
+      <form id="loginForm" onsubmit="handleLogin(event)" novalidate class="w-full space-y-4">
+        
+        <!-- INPUT 1: USUARIO / CORREO -->
+        <div class="relative">
+          <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+            <i class="ph ph-user text-lg"></i>
+          </div>
+          <input 
+            type="text" 
+            id="emailInput" 
+            value="" 
+            required
+            placeholder="Usuario o correo electrónico..."
+            class="w-full pl-11 pr-4 py-3.5 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
         </div>
-        <input 
-          type="password" 
-          id="passwordInput" 
-          value="" 
-          required
-          placeholder="Contraseña..."
-          class="w-full pl-11 pr-11 py-3.5 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+
+        <!-- INPUT 2: CONTRASEÑA -->
+        <div class="relative">
+          <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+            <i class="ph ph-key text-lg"></i>
+          </div>
+          <input 
+            type="password" 
+            id="passwordInput" 
+            value="" 
+            required
+            placeholder="Contraseña..."
+            class="w-full pl-11 pr-11 py-3.5 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+          <button 
+            type="button" 
+            id="passwordToggleBtn"
+            onclick="togglePasswordVisibility('passwordInput', 'passwordEyeIcon', 'passwordToggleBtn')" 
+            aria-label="Mostrar contraseña"
+            class="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 transition-colors cursor-pointer">
+            <i id="passwordEyeIcon" class="ph ph-eye text-lg"></i>
+          </button>
+        </div>
+
+        <!-- LINK: ¿Olvidaste tu contraseña? -->
+        <div class="px-2 pt-0.5">
+          <button type="button" onclick="setCardState('forgot')"
+            class="text-xs text-gray-400 hover:text-gray-700 transition-colors cursor-pointer">
+            ¿Olvidaste tu contraseña?
+          </button>
+        </div>
+
+        <!-- PRIMARY ACTION BUTTON: Pill with Door Icon + "Entrar" -->
         <button 
-          type="button" 
-          onclick="togglePasswordVisibility()" 
-          class="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 transition-colors cursor-pointer">
-          <i id="passwordEyeIcon" class="ph ph-eye text-lg"></i>
+          type="submit" 
+          id="submitBtn"
+          class="w-full mt-3 py-3.5 px-6 bg-[#18181B] hover:bg-black text-white text-sm font-bold rounded-full shadow-[0_4px_14px_rgba(0,0,0,0.15)] hover:shadow-lg transition-all flex items-center justify-center gap-2.5 cursor-pointer group">
+          <i id="doorIcon" class="ph ph-door text-lg"></i>
+          <span id="btnText">Entrar</span>
+          <div id="btnSpinner" class="hidden w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+        </button>
+
+        <!-- FOOTER LINK -->
+        <div class="pt-3 text-center">
+          <button type="button" onclick="setCardState('register')"
+            class="text-xs text-gray-400 hover:text-gray-600 transition-colors cursor-pointer">
+            ¿No tienes cuenta? Regístrate aquí
+          </button>
+        </div>
+
+      </form>
+    </div>
+
+    <!-- STATE 2: FORGOT PASSWORD (3-STEP 6-DIGIT OTP) -->
+    <div id="stateForgot" class="hidden w-full flex flex-col items-center">
+      <i id="forgotHeaderIcon" class="ph-fill ph-key text-4xl text-[#18181B] mb-3"></i>
+      <h2 id="forgotTitle" class="text-lg font-bold text-gray-900 text-center tracking-tight">
+        Recuperar contraseña
+      </h2>
+      <p id="forgotSubtitle" class="text-xs text-gray-500 mt-1 text-center leading-relaxed mb-5">
+        Ingresa tu correo o usuario y te enviaremos un código dinámico de 6 dígitos.
+      </p>
+
+      <!-- INLINE ERROR -->
+      <div id="forgotError" class="hidden w-full mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-2xl flex items-center gap-2.5">
+        <i class="ph ph-warning-circle text-base shrink-0 text-rose-600"></i>
+        <span id="forgotErrorMsg" class="font-medium text-left">Error al procesar la solicitud.</span>
+      </div>
+
+      <!-- STEP 1: REQUEST CODE -->
+      <form id="forgotStepRequest" onsubmit="handleForgotRequest(event)" novalidate class="w-full space-y-3.5">
+        <div class="relative">
+          <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+            <i class="ph ph-envelope-simple text-lg"></i>
+          </div>
+          <input
+            type="text"
+            id="forgotIdentifier"
+            required
+            placeholder="Correo electrónico o usuario..."
+            class="w-full pl-11 pr-4 py-3.5 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+        </div>
+
+        <button
+          type="submit"
+          id="forgotRequestBtn"
+          class="w-full py-3.5 px-6 bg-[#18181B] hover:bg-black text-white text-xs font-bold rounded-full shadow-[0_4px_14px_rgba(0,0,0,0.15)] hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer">
+          <i id="forgotRequestIcon" class="ph ph-paper-plane-tilt text-base"></i>
+          <span id="forgotRequestText">Enviar código</span>
+          <div id="forgotRequestSpinner" class="hidden w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+        </button>
+
+        <button
+          type="button"
+          onclick="setCardState('login')"
+          class="w-full py-3 px-5 bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold rounded-full transition-all flex items-center justify-center gap-2 cursor-pointer">
+          <i class="ph ph-arrow-left text-base"></i>
+          <span>Volver al inicio</span>
+        </button>
+      </form>
+
+      <!-- STEP 2: ENTER 6-DIGIT OTP -->
+      <form id="forgotStepCode" onsubmit="handleForgotVerify(event)" novalidate class="hidden w-full space-y-4">
+        <div class="text-center">
+          <span id="forgotMaskedEmail" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gray-100 text-gray-700 text-[11px] font-semibold"></span>
+          <p class="text-[11px] text-gray-400 mt-1.5">Código válido por 10 minutos</p>
+        </div>
+
+        <div id="otpInputsGroup" class="grid grid-cols-6 gap-2 w-full">
+          <input type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code" aria-label="Dígito 1" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+          <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 2" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+          <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 3" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+          <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 4" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+          <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 5" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+          <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 6" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+        </div>
+
+        <button
+          type="submit"
+          id="forgotVerifyBtn"
+          class="w-full py-3.5 px-6 bg-[#18181B] hover:bg-black text-white text-xs font-bold rounded-full shadow-[0_4px_14px_rgba(0,0,0,0.15)] hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer">
+          <i id="forgotVerifyIcon" class="ph ph-shield-check text-base"></i>
+          <span id="forgotVerifyText">Verificar código</span>
+          <div id="forgotVerifySpinner" class="hidden w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+        </button>
+
+        <div class="flex items-center justify-between px-1 pt-0.5">
+          <button
+            type="button"
+            id="forgotResendBtn"
+            onclick="resendForgotCode()"
+            class="text-xs font-medium text-gray-500 hover:text-gray-900 disabled:text-gray-300 disabled:cursor-not-allowed transition-colors cursor-pointer">
+            Reenviar código
+          </button>
+          <button
+            type="button"
+            onclick="showForgotStep('request')"
+            class="text-xs text-gray-400 hover:text-gray-700 transition-colors cursor-pointer">
+            Cambiar correo
+          </button>
+        </div>
+      </form>
+
+      <!-- STEP 3: NEW PASSWORD -->
+      <form id="forgotStepNewPass" onsubmit="handleForgotReset(event)" novalidate class="hidden w-full space-y-3.5">
+        <div class="relative">
+          <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+            <i class="ph ph-lock-key text-lg"></i>
+          </div>
+          <input
+            type="password"
+            id="forgotNewPassword"
+            required
+            placeholder="Nueva contraseña (mín. 6 caracteres)..."
+            class="w-full pl-11 pr-11 py-3.5 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+          <button
+            type="button"
+            id="forgotNewToggleBtn"
+            onclick="togglePasswordVisibility('forgotNewPassword', 'forgotNewEyeIcon', 'forgotNewToggleBtn')"
+            aria-label="Mostrar contraseña"
+            class="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 transition-colors cursor-pointer">
+            <i id="forgotNewEyeIcon" class="ph ph-eye text-lg"></i>
+          </button>
+        </div>
+
+        <div class="relative">
+          <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+            <i class="ph ph-lock-key text-lg"></i>
+          </div>
+          <input
+            type="password"
+            id="forgotConfirmPassword"
+            required
+            placeholder="Confirmar nueva contraseña..."
+            class="w-full pl-11 pr-11 py-3.5 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+          <button
+            type="button"
+            id="forgotConfirmToggleBtn"
+            onclick="togglePasswordVisibility('forgotConfirmPassword', 'forgotConfirmEyeIcon', 'forgotConfirmToggleBtn')"
+            aria-label="Mostrar contraseña"
+            class="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 transition-colors cursor-pointer">
+            <i id="forgotConfirmEyeIcon" class="ph ph-eye text-lg"></i>
+          </button>
+        </div>
+
+        <button
+          type="submit"
+          id="forgotResetBtn"
+          class="w-full py-3.5 px-6 bg-[#18181B] hover:bg-black text-white text-xs font-bold rounded-full shadow-[0_4px_14px_rgba(0,0,0,0.15)] hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer">
+          <i id="forgotResetIcon" class="ph ph-check-circle text-base"></i>
+          <span id="forgotResetText">Actualizar contraseña</span>
+          <div id="forgotResetSpinner" class="hidden w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+        </button>
+
+        <button
+          type="button"
+          onclick="setCardState('login')"
+          class="w-full py-3 px-5 bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold rounded-full transition-all flex items-center justify-center gap-2 cursor-pointer">
+          <span>Cancelar</span>
+        </button>
+      </form>
+    </div>
+
+    <!-- STATE 3: REGISTER (PENDING ADMIN APPROVAL) -->
+    <div id="stateRegister" class="hidden w-full flex flex-col items-center">
+      <!-- FORM VIEW -->
+      <div id="registerFormView" class="w-full flex flex-col items-center">
+        <i class="ph-fill ph-user-plus text-4xl text-[#18181B] mb-3"></i>
+        <h2 class="text-lg font-bold text-gray-900 text-center tracking-tight">
+          Crear cuenta
+        </h2>
+        <p class="text-xs text-gray-500 mt-1 text-center leading-relaxed mb-5">
+          Tu solicitud quedará pendiente de autorización por el administrador.
+        </p>
+
+        <!-- INLINE ERROR -->
+        <div id="registerError" class="hidden w-full mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-2xl flex items-center gap-2.5">
+          <i class="ph ph-warning-circle text-base shrink-0 text-rose-600"></i>
+          <span id="registerErrorMsg" class="font-medium text-left">Revisa los datos ingresados.</span>
+        </div>
+
+        <form id="registerForm" onsubmit="handleRegister(event)" novalidate class="w-full space-y-3">
+          <div class="relative">
+            <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+              <i class="ph ph-user text-lg"></i>
+            </div>
+            <input
+              type="text"
+              id="regName"
+              required
+              placeholder="Nombre completo..."
+              class="w-full pl-11 pr-4 py-3 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+          </div>
+
+          <div class="relative">
+            <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+              <i class="ph ph-envelope-simple text-lg"></i>
+            </div>
+            <input
+              type="email"
+              id="regEmail"
+              required
+              placeholder="Correo electrónico..."
+              class="w-full pl-11 pr-4 py-3 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+          </div>
+
+          <div class="relative">
+            <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+              <i class="ph ph-buildings text-lg"></i>
+            </div>
+            <input
+              type="text"
+              id="regCompany"
+              placeholder="Empresa u organización..."
+              class="w-full pl-11 pr-4 py-3 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+          </div>
+
+          <div class="relative">
+            <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+              <i class="ph ph-lock-key text-lg"></i>
+            </div>
+            <input
+              type="password"
+              id="regPassword"
+              required
+              placeholder="Contraseña (mín. 6 caracteres)..."
+              class="w-full pl-11 pr-11 py-3 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+            <button
+              type="button"
+              id="regPasswordToggleBtn"
+              onclick="togglePasswordVisibility('regPassword', 'regPasswordEyeIcon', 'regPasswordToggleBtn')"
+              aria-label="Mostrar contraseña"
+              class="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 transition-colors cursor-pointer">
+              <i id="regPasswordEyeIcon" class="ph ph-eye text-lg"></i>
+            </button>
+          </div>
+
+          <div class="relative">
+            <div class="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-400">
+              <i class="ph ph-lock-key text-lg"></i>
+            </div>
+            <input
+              type="password"
+              id="regPasswordConfirm"
+              required
+              placeholder="Confirmar contraseña..."
+              class="w-full pl-11 pr-11 py-3 text-sm bg-white border border-gray-200 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 placeholder-gray-400">
+            <button
+              type="button"
+              id="regConfirmToggleBtn"
+              onclick="togglePasswordVisibility('regPasswordConfirm', 'regConfirmEyeIcon', 'regConfirmToggleBtn')"
+              aria-label="Mostrar contraseña"
+              class="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-gray-600 transition-colors cursor-pointer">
+              <i id="regConfirmEyeIcon" class="ph ph-eye text-lg"></i>
+            </button>
+          </div>
+
+          <button
+            type="submit"
+            id="registerSubmitBtn"
+            class="w-full mt-2 py-3.5 px-6 bg-[#18181B] hover:bg-black text-white text-xs font-bold rounded-full shadow-[0_4px_14px_rgba(0,0,0,0.15)] hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer">
+            <i id="registerSubmitIcon" class="ph ph-paper-plane-tilt text-base"></i>
+            <span id="registerSubmitText">Solicitar registro</span>
+            <div id="registerSubmitSpinner" class="hidden w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+          </button>
+
+          <div class="pt-2 text-center">
+            <button
+              type="button"
+              onclick="setCardState('login')"
+              class="text-xs text-gray-400 hover:text-gray-700 transition-colors cursor-pointer">
+              ¿Ya tienes cuenta? Inicia sesión
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- VERIFY EMAIL STEP (6-DIGIT OTP) -->
+      <div id="registerVerifyView" class="hidden w-full flex flex-col items-center">
+        <i class="ph-fill ph-envelope-simple-open text-4xl text-[#18181B] mb-3"></i>
+        <h2 class="text-lg font-bold text-gray-900 text-center tracking-tight">
+          Verifica tu correo
+        </h2>
+        <p class="text-xs text-gray-500 mt-1 text-center leading-relaxed mb-4">
+          Ingresa el código de 6 dígitos que enviamos a tu correo para confirmar tu solicitud.
+        </p>
+
+        <div id="registerVerifyError" class="hidden w-full mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-2xl flex items-center gap-2.5">
+          <i class="ph ph-warning-circle text-base shrink-0 text-rose-600"></i>
+          <span id="registerVerifyErrorMsg" class="font-medium text-left">Código inválido.</span>
+        </div>
+
+        <form id="registerVerifyForm" onsubmit="handleRegisterVerify(event)" novalidate class="w-full space-y-4">
+          <div class="text-center">
+            <span id="regVerifyMaskedEmail" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gray-100 text-gray-700 text-[11px] font-semibold"></span>
+            <p class="text-[11px] text-gray-400 mt-1.5">Código válido por 10 minutos</p>
+          </div>
+
+          <div id="regOtpInputsGroup" class="grid grid-cols-6 gap-2 w-full">
+            <input type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code" aria-label="Dígito 1" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+            <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 2" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+            <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 3" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+            <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 4" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+            <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 5" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+            <input type="text" inputmode="numeric" maxlength="1" aria-label="Dígito 6" class="otp-digit h-12 w-full text-center text-lg font-bold bg-white border border-gray-200 rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.03)] focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-gray-900 transition-all text-gray-900 font-mono">
+          </div>
+
+          <button
+            type="submit"
+            id="regVerifyBtn"
+            class="w-full py-3.5 px-6 bg-[#18181B] hover:bg-black text-white text-xs font-bold rounded-full shadow-[0_4px_14px_rgba(0,0,0,0.15)] hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer">
+            <i id="regVerifyIcon" class="ph ph-shield-check text-base"></i>
+            <span id="regVerifyText">Verificar correo</span>
+            <div id="regVerifySpinner" class="hidden w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+          </button>
+
+          <div class="flex items-center justify-between px-1 pt-0.5">
+            <button
+              type="button"
+              id="regResendBtn"
+              onclick="resendRegisterCode()"
+              class="text-xs font-medium text-gray-500 hover:text-gray-900 disabled:text-gray-300 disabled:cursor-not-allowed transition-colors cursor-pointer">
+              Reenviar código
+            </button>
+            <button
+              type="button"
+              onclick="showRegisterStep('form')"
+              class="text-xs text-gray-400 hover:text-gray-700 transition-colors cursor-pointer">
+              Cambiar correo
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- PENDING APPROVAL CONFIRMATION VIEW -->
+      <div id="registerSuccessView" class="hidden w-full flex flex-col items-center text-center py-2">
+        <i class="ph-fill ph-clock-countdown text-4xl text-[#18181B] mb-3"></i>
+        <h2 class="text-base font-bold text-gray-900">
+          Solicitud enviada
+        </h2>
+        <span id="regSuccessEmail" class="mt-2 inline-flex items-center px-3 py-1 rounded-full bg-gray-100 text-gray-700 text-[11px] font-semibold"></span>
+        <p class="text-xs text-gray-500 mt-3 leading-relaxed mb-6">
+          Tu registro quedó pendiente de aprobación. Se ha notificado al administrador para que autorice tu cuenta; recibirás un correo cuando puedas iniciar sesión.
+        </p>
+        <button
+          type="button"
+          onclick="setCardState('login')"
+          class="w-full py-3.5 px-6 bg-[#18181B] hover:bg-black text-white text-xs font-bold rounded-full shadow-[0_4px_14px_rgba(0,0,0,0.15)] hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer">
+          <i class="ph ph-arrow-left text-base"></i>
+          <span>Volver al inicio</span>
         </button>
       </div>
-
-      <!-- LINK: ¿Olvidaste tu contraseña? -->
-      <div class="px-2 pt-0.5">
-        <a href="#" onclick="alert('El restablecimiento de PIN o contraseña biométrica se gestiona en el módulo de Empleados e ISAPI.'); return false;"
-          class="text-xs text-gray-400 hover:text-gray-700 transition-colors">
-          ¿Olvidaste tu contraseña?
-        </a>
-      </div>
-
-      <!-- PRIMARY ACTION BUTTON: Pill with Door Icon + "Entrar" -->
-      <button 
-        type="submit" 
-        id="submitBtn"
-        class="w-full mt-3 py-3.5 px-6 bg-[#18181B] hover:bg-black text-white text-sm font-bold rounded-full shadow-[0_4px_14px_rgba(0,0,0,0.15)] hover:shadow-lg transition-all flex items-center justify-center gap-2.5 cursor-pointer group">
-        <i id="doorIcon" class="ph ph-door text-lg"></i>
-        <span id="btnText">Entrar</span>
-        <div id="btnSpinner" class="hidden w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-      </button>
-
-      <!-- FOOTER LINK -->
-      <div class="pt-3 text-center">
-        <a href="#" onclick="alert('El alta de colaboradores y relojes Hikvision se realiza desde la consola administrativa.'); return false;"
-          class="text-xs text-gray-400 hover:text-gray-600 transition-colors">
-          ¿No tienes cuenta? Regístrate aquí
-        </a>
-      </div>
-
-    </form>
+    </div>
 
   </main>
 
-  <!-- SYSTEM BADGE -->
-  <div class="mt-6 flex flex-col items-center gap-2 text-xs text-gray-400 max-w-[420px] text-center">
-    <div class="flex items-center gap-2 text-[11px]">
-      <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-      <span>ACCESS by quodo • Multi-Empresa & One-Way Push</span>
-    </div>
-  </div>
+  <!-- BRAND FOOTER: Access by quodo -->
+  <footer class="relative z-10 mt-7 flex items-center justify-center gap-2 select-none opacity-65 hover:opacity-95 transition-opacity">
+    <img src="/assets/access_extended.svg" alt="Access" class="h-[13px] w-auto object-contain pointer-events-none">
+    <span class="text-[11px] font-medium tracking-wide text-gray-500 leading-none">by</span>
+    <img src="/assets/quodo_label.png" alt="quodo" class="h-[15px] w-auto object-contain translate-y-[1px] pointer-events-none">
+  </footer>
 
   <script>
+    // Esfera 3D de puntos conectados (red neuronal) para el fondo
+    (function () {
+      const canvas = document.getElementById('sphereCanvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const N = 380, LINK = 0.25, COLOR = '24,24,27', ACCENT = '225,29,72';
+      const pts = [];
+      const golden = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < N; i++) {
+        const y = 1 - (i / (N - 1)) * 2;
+        const r = Math.sqrt(1 - y * y);
+        const t = golden * i;
+        const isAccent = Math.random() < 0.06;
+        const twinkles = isAccent || Math.random() < 0.16;
+        pts.push({
+          x: Math.cos(t) * r,
+          y: y,
+          z: Math.sin(t) * r,
+          a: isAccent,
+          tw: twinkles,
+          phase: Math.random() * Math.PI * 2,
+          speed: 0.015 + Math.random() * 0.025
+        });
+      }
+      const links = [];
+      for (let i = 0; i < N; i++) {
+        for (let j = i + 1; j < N; j++) {
+          const dx = pts[i].x - pts[j].x, dy = pts[i].y - pts[j].y, dz = pts[i].z - pts[j].z;
+          if (dx * dx + dy * dy + dz * dz < LINK * LINK * 1.0) links.push([i, j]);
+        }
+      }
+      let w, h, dpr, angle = 0, tick = 0, tiltX = 0.35, tx = 0, ty = 0, mx = 0, my = 0;
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        w = canvas.clientWidth; h = canvas.clientHeight;
+        canvas.width = w * dpr; canvas.height = h * dpr;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener('resize', function () { resize(); if (reduceMotion) draw(); });
+      window.addEventListener('mousemove', function (e) {
+        mx = (e.clientX / window.innerWidth - 0.5) * 2;
+        my = (e.clientY / window.innerHeight - 0.5) * 2;
+      });
+      const proj = new Array(N);
+      function draw() {
+        ctx.clearRect(0, 0, w, h);
+        const R = Math.min(w, h) * (w < 640 ? 0.48 : 0.44);
+        const cx = w / 2, cy = h / 2;
+        tx += (my * 0.25 - tx) * 0.04; ty += (mx * 0.4 - ty) * 0.04;
+        const ay = angle + ty, ax = tiltX + tx;
+        const cY = Math.cos(ay), sY = Math.sin(ay), cX = Math.cos(ax), sX = Math.sin(ax);
+        for (let i = 0; i < N; i++) {
+          const p = pts[i];
+          const x = p.x * cY + p.z * sY, z = -p.x * sY + p.z * cY, y = p.y;
+          const y2 = y * cX - z * sX, z2 = y * sX + z * cX;
+          const k = 1 / (1 - z2 * 0.28);
+          proj[i] = { x: cx + x * R * k, y: cy + y2 * R * k, z: z2 };
+        }
+        ctx.lineWidth = 1;
+        for (let l = 0; l < links.length; l++) {
+          const a = proj[links[l][0]], b = proj[links[l][1]];
+          const depth = (a.z + b.z) / 2 * 0.5 + 0.5;
+          ctx.strokeStyle = 'rgba(' + COLOR + ',' + (0.03 + depth * 0.14).toFixed(3) + ')';
+          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        }
+        for (let i = 0; i < N; i++) {
+          const p = pts[i], q = proj[i], depth = q.z * 0.5 + 0.5;
+          const pulse = (p.tw && !reduceMotion)
+            ? Math.pow(Math.max(0, Math.sin(tick * p.speed + p.phase)), 8)
+            : 0;
+          const rgb = p.a ? ACCENT : COLOR;
+          const baseRadius = 0.9 + depth * (p.a ? 2.4 : 1.6);
+          if (pulse > 0.04) {
+            ctx.fillStyle = 'rgba(' + rgb + ',' + (pulse * (0.12 + depth * 0.22)).toFixed(3) + ')';
+            ctx.beginPath();
+            ctx.arc(q.x, q.y, baseRadius + pulse * 4.5, 0, 6.2832);
+            ctx.fill();
+          }
+          const alpha = Math.min(1, 0.15 + depth * 0.75 + pulse * 0.35);
+          ctx.fillStyle = 'rgba(' + rgb + ',' + alpha.toFixed(3) + ')';
+          ctx.beginPath(); ctx.arc(q.x, q.y, baseRadius + pulse * 0.9, 0, 6.2832); ctx.fill();
+        }
+        if (!reduceMotion) { angle += 0.0025; tick += 1; requestAnimationFrame(draw); }
+      }
+      resize(); draw();
+    })();
+  </script>
+
+  <script>
+    const forgotState = {
+      identifier: '',
+      code: '',
+      cooldownTimer: null,
+      cooldownSeconds: 0
+    };
+
+    const registerState = {
+      email: '',
+      cooldownTimer: null,
+      cooldownSeconds: 0
+    };
+
+    function showRegisterStep(step) {
+      hideRegisterError();
+      hideRegisterVerifyError();
+      const views = {
+        form: document.getElementById('registerFormView'),
+        verify: document.getElementById('registerVerifyView'),
+        success: document.getElementById('registerSuccessView')
+      };
+      Object.entries(views).forEach(([k, el]) => {
+        if (!el) return;
+        if (k === step) {
+          el.classList.remove('hidden', 'card-state-enter');
+          void el.offsetWidth;
+          el.classList.add('card-state-enter');
+        } else {
+          el.classList.add('hidden');
+          el.classList.remove('card-state-enter');
+        }
+      });
+      if (step === 'verify') {
+        setTimeout(() => {
+          const first = getOtpInputs('#regOtpInputsGroup')[0];
+          if (first) first.focus();
+        }, 60);
+      }
+    }
+
+    function setCardState(state) {
+      hideError();
+      hideLoginSuccess();
+      hideForgotError();
+      hideRegisterError();
+      hideRegisterVerifyError();
+      if (typeof window.hideGooeyTooltip === 'function') window.hideGooeyTooltip();
+
+      if (state === 'forgot') {
+        showForgotStep('request');
+        const loginEmail = (document.getElementById('emailInput')?.value || '').trim();
+        const forgotInput = document.getElementById('forgotIdentifier');
+        if (loginEmail && forgotInput && !forgotInput.value) {
+          forgotInput.value = loginEmail;
+        }
+      }
+      if (state === 'register') {
+        showRegisterStep('form');
+      }
+
+      const panels = {
+        login: document.getElementById('stateLogin'),
+        forgot: document.getElementById('stateForgot'),
+        register: document.getElementById('stateRegister')
+      };
+      Object.entries(panels).forEach(([key, el]) => {
+        if (!el) return;
+        if (key === state) {
+          el.classList.remove('hidden', 'card-state-enter');
+          void el.offsetWidth;
+          el.classList.add('card-state-enter');
+        } else {
+          el.classList.add('hidden');
+          el.classList.remove('card-state-enter');
+        }
+      });
+    }
+
     function showError(msg) {
+      hideLoginSuccess();
       const errBox = document.getElementById('loginError');
       const errMsg = document.getElementById('loginErrorMsg');
       errMsg.textContent = msg || 'Credenciales incorrectas. Verifique usuario o contraseña.';
@@ -184,50 +804,745 @@
 
     function hideError() {
       const errBox = document.getElementById('loginError');
-      errBox.classList.add('hidden');
+      if (errBox) errBox.classList.add('hidden');
+    }
+
+    function showLoginSuccess(msg) {
+      hideError();
+      const box = document.getElementById('loginSuccess');
+      const msgEl = document.getElementById('loginSuccessMsg');
+      if (msgEl) msgEl.textContent = msg || 'Operación completada.';
+      if (box) box.classList.remove('hidden');
+    }
+
+    function hideLoginSuccess() {
+      const box = document.getElementById('loginSuccess');
+      if (box) box.classList.add('hidden');
+    }
+
+    function showForgotError(msg) {
+      const box = document.getElementById('forgotError');
+      const msgEl = document.getElementById('forgotErrorMsg');
+      if (msgEl) msgEl.textContent = msg || 'Error al procesar la solicitud.';
+      if (box) box.classList.remove('hidden');
+    }
+
+    function hideForgotError() {
+      const box = document.getElementById('forgotError');
+      if (box) box.classList.add('hidden');
+    }
+
+    function showRegisterError(msg) {
+      const box = document.getElementById('registerError');
+      const msgEl = document.getElementById('registerErrorMsg');
+      if (msgEl) msgEl.textContent = msg || 'Verifica los datos ingresados.';
+      if (box) box.classList.remove('hidden');
+    }
+
+    function hideRegisterError() {
+      const box = document.getElementById('registerError');
+      if (box) box.classList.add('hidden');
+    }
+
+    function showRegisterVerifyError(msg) {
+      const box = document.getElementById('registerVerifyError');
+      const msgEl = document.getElementById('registerVerifyErrorMsg');
+      if (msgEl) msgEl.textContent = msg || 'Código inválido.';
+      if (box) box.classList.remove('hidden');
+    }
+
+    function hideRegisterVerifyError() {
+      const box = document.getElementById('registerVerifyError');
+      if (box) box.classList.add('hidden');
+    }
+
+    function setBtnLoading(btnId, textId, iconId, spinnerId, loading, loadingLabel, idleLabel) {
+      const btn = document.getElementById(btnId);
+      const textEl = document.getElementById(textId);
+      const iconEl = document.getElementById(iconId);
+      const spinEl = document.getElementById(spinnerId);
+      if (btn) btn.disabled = Boolean(loading);
+      if (textEl) textEl.textContent = loading ? loadingLabel : idleLabel;
+      if (iconEl) iconEl.classList.toggle('hidden', Boolean(loading));
+      if (spinEl) spinEl.classList.toggle('hidden', !loading);
     }
 
     function resetBtn() {
-      const btn = document.getElementById('submitBtn');
-      const btnText = document.getElementById('btnText');
-      const doorIcon = document.getElementById('doorIcon');
-      const btnSpinner = document.getElementById('btnSpinner');
-
-      btn.disabled = false;
-      btnText.textContent = "Entrar";
-      doorIcon.classList.remove('hidden');
-      btnSpinner.classList.add('hidden');
+      setBtnLoading('submitBtn', 'btnText', 'doorIcon', 'btnSpinner', false, 'Ingresando...', 'Entrar');
     }
 
-    function togglePasswordVisibility() {
-      const input = document.getElementById('passwordInput');
-      const icon = document.getElementById('passwordEyeIcon');
+    function togglePasswordVisibility(inputId = 'passwordInput', iconId = 'passwordEyeIcon', btnId = 'passwordToggleBtn') {
+      const input = document.getElementById(inputId);
+      const icon = document.getElementById(iconId);
+      const btn = document.getElementById(btnId);
+      if (!input || !icon) return;
       if (input.type === 'password') {
         input.type = 'text';
         icon.classList.remove('ph-eye');
         icon.classList.add('ph-eye-slash');
+        if (btn) btn.setAttribute('aria-label', 'Ocultar contraseña');
       } else {
         input.type = 'password';
         icon.classList.remove('ph-eye-slash');
         icon.classList.add('ph-eye');
+        if (btn) btn.setAttribute('aria-label', 'Mostrar contraseña');
+      }
+    }
+
+    // System GooeyTooltip controller for login triggers
+    (function initGooeyTooltips() {
+      const filterId = 'login-gooey-tooltip-filter';
+      let activePortal = null;
+      let activeTrigger = null;
+      let showTimer = null;
+      let closeTimer = null;
+      let suppressUntil = 0;
+
+      function ensureFilterSvg() {
+        if (document.getElementById(filterId)) return;
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('width', '0');
+        svg.setAttribute('height', '0');
+        svg.className.baseVal = 'fixed pointer-events-none opacity-0 overflow-hidden';
+        svg.innerHTML = `
+          <defs>
+            <filter id="${filterId}" x="-30%" y="-40%" width="160%" height="180%" color-interpolation-filters="sRGB">
+              <feGaussianBlur in="SourceGraphic" stdDeviation="5" result="blur" />
+              <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -10" result="goo" />
+              <feComposite in="SourceGraphic" in2="goo" operator="atop" />
+            </filter>
+          </defs>
+        `;
+        document.body.appendChild(svg);
+      }
+
+      function clearTimers() {
+        if (showTimer) { clearTimeout(showTimer); showTimer = null; }
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      }
+
+      function closeTooltip(immediate) {
+        clearTimers();
+        if (!activePortal) return;
+        const portal = activePortal;
+        const stage = portal.querySelector('.gooey-tooltip-stage');
+        if (immediate || !stage) {
+          portal.remove();
+          activePortal = null;
+          activeTrigger = null;
+          return;
+        }
+        stage.classList.remove('is-open');
+        stage.classList.add('is-closing');
+        closeTimer = setTimeout(() => {
+          portal.remove();
+          if (activePortal === portal) {
+            activePortal = null;
+            activeTrigger = null;
+          }
+        }, 200);
+      }
+
+      function showTooltip(trigger, overrideOpts) {
+        if (!overrideOpts && Date.now() < suppressUntil) return;
+        const title = (overrideOpts && overrideOpts.title) || trigger.getAttribute('data-gooey-title') || '';
+        const desc = (overrideOpts && overrideOpts.description) || trigger.getAttribute('data-gooey-description') || '';
+        const icon = (overrideOpts && overrideOpts.icon) || trigger.getAttribute('data-gooey-icon') || '';
+        const placement = (overrideOpts && overrideOpts.placement) || trigger.getAttribute('data-gooey-placement') || 'bottom';
+        if (!title && !desc) return;
+
+        ensureFilterSvg();
+        closeTooltip(true);
+
+        const portal = document.createElement('div');
+        portal.className = 'fixed z-[90] pointer-events-none select-none';
+        portal.setAttribute('role', 'tooltip');
+        portal.style.setProperty('--gooey-bg', '#FFFFFF');
+
+        portal.innerHTML = `
+          <div class="gooey-tooltip-stage placement-${placement} relative">
+            <div class="gooey-tooltip-shadow-wrap">
+              <div class="gooey-tooltip-bg" style="filter: url(#${filterId})">
+                <span class="gooey-tooltip-drop"></span>
+                <span class="gooey-tooltip-neck"></span>
+                <div class="gooey-tooltip-body"></div>
+              </div>
+            </div>
+            <div class="gooey-tooltip-content relative z-10 px-3.5 py-2.5 min-w-[168px] max-w-[260px]">
+              <div class="flex items-center gap-2">
+                ${icon ? `<i class="ph ${icon} text-sm shrink-0 text-gray-600"></i>` : ''}
+                <span class="text-xs font-bold tracking-tight leading-tight text-gray-900">${title}</span>
+              </div>
+              ${desc ? `<p class="text-[11px] leading-snug mt-1 font-normal text-gray-500">${desc}</p>` : ''}
+            </div>
+          </div>
+        `;
+
+        document.body.appendChild(portal);
+        activePortal = portal;
+        activeTrigger = trigger;
+
+        const stage = portal.querySelector('.gooey-tooltip-stage');
+        const rect = trigger.getBoundingClientRect();
+        const cardW = stage.offsetWidth || 190;
+        const cardH = stage.offsetHeight || 44;
+        const offset = 12;
+        const margin = 12;
+
+        if (placement === 'right') {
+          const left = Math.min(rect.right + offset, window.innerWidth - cardW - margin);
+          const centerY = rect.top + rect.height / 2;
+          const top = Math.max(margin, Math.min(centerY - cardH / 2, window.innerHeight - cardH - margin));
+          portal.style.left = `${left}px`;
+          portal.style.top = `${top}px`;
+          portal.style.setProperty('--gooey-arrow-y', `${Math.max(14, Math.min(cardH - 14, centerY - top))}px`);
+        } else {
+          const centerX = rect.left + rect.width / 2;
+          const left = Math.max(margin, Math.min(centerX - cardW / 2, window.innerWidth - cardW - margin));
+          const top = Math.min(rect.bottom + offset, window.innerHeight - cardH - margin);
+          portal.style.left = `${left}px`;
+          portal.style.top = `${top}px`;
+          portal.style.setProperty('--gooey-arrow-x', `${Math.max(18, Math.min(cardW - 18, centerX - left))}px`);
+        }
+
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (activePortal === portal) stage.classList.add('is-open');
+          });
+        });
+      }
+
+      document.querySelectorAll('[data-gooey-title]').forEach((el) => {
+        el.addEventListener('mouseenter', () => {
+          clearTimers();
+          showTimer = setTimeout(() => showTooltip(el), 420);
+        });
+        el.addEventListener('mouseleave', () => closeTooltip(false));
+        el.addEventListener('focusin', () => {
+          clearTimers();
+          showTimer = setTimeout(() => showTooltip(el), 320);
+        });
+        el.addEventListener('focusout', () => closeTooltip(false));
+        el.addEventListener('pointerdown', () => {
+          suppressUntil = Date.now() + 650;
+          closeTooltip(true);
+        });
+      });
+
+      window.addEventListener('scroll', () => closeTooltip(true), { passive: true });
+      window.addEventListener('resize', () => closeTooltip(true), { passive: true });
+
+      window.showGooeyValidation = function(triggerEl, title, description) {
+        if (!triggerEl) return;
+        clearTimers();
+        const rect = triggerEl.getBoundingClientRect();
+        const canFitRight = (window.innerWidth - rect.right) >= 220;
+        showTooltip(triggerEl, {
+          title: title || 'Campo obligatorio',
+          description: description || '',
+          icon: 'ph-warning-circle',
+          placement: canFitRight ? 'right' : 'bottom'
+        });
+      };
+
+      window.hideGooeyTooltip = function() {
+        closeTooltip(false);
+      };
+    })();
+
+    ['emailInput', 'passwordInput', 'forgotIdentifier', 'forgotNewPassword', 'forgotConfirmPassword', 'regName', 'regEmail', 'regCompany', 'regPassword', 'regPasswordConfirm'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('input', () => {
+          if (typeof window.hideGooeyTooltip === 'function') window.hideGooeyTooltip();
+        });
+      }
+    });
+
+    function getOtpInputs(groupSelector = '#otpInputsGroup') {
+      return Array.from(document.querySelectorAll(`${groupSelector} .otp-digit`));
+    }
+
+    function getOtpValue(groupSelector = '#otpInputsGroup') {
+      return getOtpInputs(groupSelector).map(i => (i.value || '').trim()).join('');
+    }
+
+    function clearOtpInputs(groupSelector = '#otpInputsGroup') {
+      getOtpInputs(groupSelector).forEach(i => { i.value = ''; });
+    }
+
+    function setupOtpGroup(groupSelector) {
+      const inputs = getOtpInputs(groupSelector);
+      inputs.forEach((inp, idx) => {
+        inp.addEventListener('input', () => {
+          if (typeof window.hideGooeyTooltip === 'function') window.hideGooeyTooltip();
+          const digits = (inp.value || '').replace(/\D/g, '');
+          if (digits.length > 1) {
+            digits.slice(0, 6 - idx).split('').forEach((ch, offset) => {
+              if (inputs[idx + offset]) inputs[idx + offset].value = ch;
+            });
+            const nextIdx = Math.min(5, idx + digits.length);
+            inputs[nextIdx].focus();
+            return;
+          }
+          inp.value = digits.slice(0, 1);
+          if (inp.value && idx < 5) {
+            inputs[idx + 1].focus();
+          }
+        });
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Backspace' && !inp.value && idx > 0) {
+            inputs[idx - 1].focus();
+            inputs[idx - 1].value = '';
+          } else if (e.key === 'ArrowLeft' && idx > 0) {
+            inputs[idx - 1].focus();
+          } else if (e.key === 'ArrowRight' && idx < 5) {
+            inputs[idx + 1].focus();
+          }
+        });
+        inp.addEventListener('paste', (e) => {
+          e.preventDefault();
+          const pasted = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/\D/g, '').slice(0, 6);
+          if (!pasted) return;
+          pasted.split('').forEach((ch, i) => {
+            if (inputs[i]) inputs[i].value = ch;
+          });
+          const focusIdx = Math.min(5, pasted.length);
+          inputs[focusIdx].focus();
+        });
+      });
+    }
+
+    setupOtpGroup('#otpInputsGroup');
+    setupOtpGroup('#regOtpInputsGroup');
+
+    function startResendCooldown(seconds = 60) {
+      const btn = document.getElementById('forgotResendBtn');
+      if (forgotState.cooldownTimer) {
+        clearInterval(forgotState.cooldownTimer);
+        forgotState.cooldownTimer = null;
+      }
+      forgotState.cooldownSeconds = seconds;
+      const render = () => {
+        if (!btn) return;
+        if (forgotState.cooldownSeconds > 0) {
+          btn.disabled = true;
+          btn.textContent = `Reenviar código (${forgotState.cooldownSeconds}s)`;
+        } else {
+          btn.disabled = false;
+          btn.textContent = 'Reenviar código';
+        }
+      };
+      render();
+      forgotState.cooldownTimer = setInterval(() => {
+        forgotState.cooldownSeconds -= 1;
+        if (forgotState.cooldownSeconds <= 0) {
+          forgotState.cooldownSeconds = 0;
+          clearInterval(forgotState.cooldownTimer);
+          forgotState.cooldownTimer = null;
+        }
+        render();
+      }, 1000);
+    }
+
+    function showForgotStep(step) {
+      hideForgotError();
+      const steps = {
+        request: document.getElementById('forgotStepRequest'),
+        code: document.getElementById('forgotStepCode'),
+        newpass: document.getElementById('forgotStepNewPass')
+      };
+      Object.entries(steps).forEach(([k, el]) => {
+        if (el) el.classList.toggle('hidden', k !== step);
+      });
+
+      const iconEl = document.getElementById('forgotHeaderIcon');
+      const titleEl = document.getElementById('forgotTitle');
+      const subEl = document.getElementById('forgotSubtitle');
+
+      if (step === 'request') {
+        if (iconEl) iconEl.className = 'ph-fill ph-key text-4xl text-[#18181B] mb-3';
+        if (titleEl) titleEl.textContent = 'Recuperar contraseña';
+        if (subEl) subEl.textContent = 'Ingresa tu correo o usuario y te enviaremos un código dinámico de 6 dígitos.';
+      } else if (step === 'code') {
+        if (iconEl) iconEl.className = 'ph-fill ph-shield-check text-4xl text-[#18181B] mb-3';
+        if (titleEl) titleEl.textContent = 'Ingresa el código';
+        if (subEl) subEl.textContent = 'Escribe el código de 6 dígitos que enviamos a tu correo.';
+        setTimeout(() => {
+          const first = getOtpInputs()[0];
+          if (first) first.focus();
+        }, 60);
+      } else if (step === 'newpass') {
+        if (iconEl) iconEl.className = 'ph-fill ph-lock-key text-4xl text-[#18181B] mb-3';
+        if (titleEl) titleEl.textContent = 'Nueva contraseña';
+        if (subEl) subEl.textContent = 'Define una nueva contraseña segura para tu cuenta.';
+        setTimeout(() => {
+          const np = document.getElementById('forgotNewPassword');
+          if (np) np.focus();
+        }, 60);
+      }
+    }
+
+    async function handleForgotRequest(e) {
+      e.preventDefault();
+      hideForgotError();
+      const idEl = document.getElementById('forgotIdentifier');
+      const identifier = (idEl?.value || '').trim();
+      if (!identifier) {
+        idEl?.focus();
+        if (typeof window.showGooeyValidation === 'function') {
+          window.showGooeyValidation(idEl, 'Completa este campo', 'Ingresa tu usuario o correo electrónico.');
+        }
+        return;
+      }
+
+      setBtnLoading('forgotRequestBtn', 'forgotRequestText', 'forgotRequestIcon', 'forgotRequestSpinner', true, 'Enviando...', 'Enviar código');
+      try {
+        const res = await fetch('/api/auth/forgot-password/request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier })
+        });
+        const data = await res.json();
+        if (res.ok && data.status === 'success') {
+          forgotState.identifier = identifier;
+          forgotState.code = '';
+          clearOtpInputs();
+          const maskedEl = document.getElementById('forgotMaskedEmail');
+          if (maskedEl) maskedEl.textContent = data.masked_email || identifier;
+          showForgotStep('code');
+          startResendCooldown(60);
+        } else {
+          showForgotError(data.detail || 'No se pudo enviar el código de verificación.');
+        }
+      } catch (err) {
+        showForgotError('No se pudo conectar con el servidor.');
+      } finally {
+        setBtnLoading('forgotRequestBtn', 'forgotRequestText', 'forgotRequestIcon', 'forgotRequestSpinner', false, 'Enviando...', 'Enviar código');
+      }
+    }
+
+    async function resendForgotCode() {
+      if (forgotState.cooldownSeconds > 0 || !forgotState.identifier) return;
+      hideForgotError();
+      const btn = document.getElementById('forgotResendBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Enviando...';
+      }
+      try {
+        const res = await fetch('/api/auth/forgot-password/request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: forgotState.identifier })
+        });
+        const data = await res.json();
+        if (res.ok && data.status === 'success') {
+          clearOtpInputs();
+          startResendCooldown(60);
+        } else {
+          showForgotError(data.detail || 'No se pudo reenviar el código.');
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Reenviar código';
+          }
+        }
+      } catch (err) {
+        showForgotError('No se pudo conectar con el servidor.');
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Reenviar código';
+        }
+      }
+    }
+
+    async function handleForgotVerify(e) {
+      e.preventDefault();
+      hideForgotError();
+      const code = getOtpValue();
+      if (!/^\d{6}$/.test(code)) {
+        const firstEmpty = getOtpInputs().find(i => !i.value) || getOtpInputs()[0];
+        if (firstEmpty) firstEmpty.focus();
+        showForgotError('Ingresa los 6 dígitos del código enviado a tu correo.');
+        return;
+      }
+
+      setBtnLoading('forgotVerifyBtn', 'forgotVerifyText', 'forgotVerifyIcon', 'forgotVerifySpinner', true, 'Verificando...', 'Verificar código');
+      try {
+        const res = await fetch('/api/auth/forgot-password/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: forgotState.identifier, code })
+        });
+        const data = await res.json();
+        if (res.ok && data.status === 'success') {
+          forgotState.code = code;
+          document.getElementById('forgotNewPassword').value = '';
+          document.getElementById('forgotConfirmPassword').value = '';
+          showForgotStep('newpass');
+        } else {
+          showForgotError(data.detail || 'Código inválido o expirado.');
+        }
+      } catch (err) {
+        showForgotError('No se pudo conectar con el servidor.');
+      } finally {
+        setBtnLoading('forgotVerifyBtn', 'forgotVerifyText', 'forgotVerifyIcon', 'forgotVerifySpinner', false, 'Verificando...', 'Verificar código');
+      }
+    }
+
+    async function handleForgotReset(e) {
+      e.preventDefault();
+      hideForgotError();
+      const newEl = document.getElementById('forgotNewPassword');
+      const confEl = document.getElementById('forgotConfirmPassword');
+      const newPassword = newEl?.value || '';
+      const confirmPassword = confEl?.value || '';
+
+      if (newPassword.length < 6) {
+        newEl?.focus();
+        if (typeof window.showGooeyValidation === 'function') {
+          window.showGooeyValidation(newEl, 'Contraseña muy corta', 'Usa al menos 6 caracteres.');
+        }
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        confEl?.focus();
+        showForgotError('Las contraseñas no coinciden.');
+        return;
+      }
+
+      setBtnLoading('forgotResetBtn', 'forgotResetText', 'forgotResetIcon', 'forgotResetSpinner', true, 'Actualizando...', 'Actualizar contraseña');
+      try {
+        const res = await fetch('/api/auth/forgot-password/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: forgotState.identifier,
+            code: forgotState.code,
+            new_password: newPassword
+          })
+        });
+        const data = await res.json();
+        if (res.ok && data.status === 'success') {
+          if (forgotState.cooldownTimer) {
+            clearInterval(forgotState.cooldownTimer);
+            forgotState.cooldownTimer = null;
+          }
+          setCardState('login');
+          const emailInput = document.getElementById('emailInput');
+          const passInput = document.getElementById('passwordInput');
+          if (emailInput) emailInput.value = data.email || forgotState.identifier;
+          if (passInput) {
+            passInput.value = '';
+            passInput.focus();
+          }
+          showLoginSuccess(data.message || 'Contraseña actualizada correctamente. Ya puedes iniciar sesión.');
+        } else {
+          showForgotError(data.detail || 'No se pudo actualizar la contraseña.');
+        }
+      } catch (err) {
+        showForgotError('No se pudo conectar con el servidor.');
+      } finally {
+        setBtnLoading('forgotResetBtn', 'forgotResetText', 'forgotResetIcon', 'forgotResetSpinner', false, 'Actualizando...', 'Actualizar contraseña');
+      }
+    }
+
+    async function handleRegister(e) {
+      e.preventDefault();
+      hideRegisterError();
+      const nameEl = document.getElementById('regName');
+      const emailEl = document.getElementById('regEmail');
+      const companyEl = document.getElementById('regCompany');
+      const passEl = document.getElementById('regPassword');
+      const confEl = document.getElementById('regPasswordConfirm');
+
+      const nombre = (nameEl?.value || '').trim();
+      const email = (emailEl?.value || '').trim();
+      const empresa = (companyEl?.value || '').trim();
+      const password = passEl?.value || '';
+      const confirmPassword = confEl?.value || '';
+
+      if (!nombre) {
+        nameEl?.focus();
+        if (typeof window.showGooeyValidation === 'function') {
+          window.showGooeyValidation(nameEl, 'Completa este campo', 'Ingresa tu nombre completo.');
+        }
+        return;
+      }
+      if (!email || !email.includes('@')) {
+        emailEl?.focus();
+        if (typeof window.showGooeyValidation === 'function') {
+          window.showGooeyValidation(emailEl, 'Correo inválido', 'Ingresa un correo electrónico válido.');
+        }
+        return;
+      }
+      if (password.length < 6) {
+        passEl?.focus();
+        if (typeof window.showGooeyValidation === 'function') {
+          window.showGooeyValidation(passEl, 'Contraseña muy corta', 'Usa al menos 6 caracteres.');
+        }
+        return;
+      }
+      if (password !== confirmPassword) {
+        confEl?.focus();
+        showRegisterError('Las contraseñas no coinciden.');
+        return;
+      }
+
+      setBtnLoading('registerSubmitBtn', 'registerSubmitText', 'registerSubmitIcon', 'registerSubmitSpinner', true, 'Enviando código...', 'Solicitar registro');
+      try {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ nombre, email, empresa, password })
+        });
+        const data = await res.json();
+        if (res.ok && data.status === 'success') {
+          registerState.email = data.email || email.toLowerCase();
+          clearOtpInputs('#regOtpInputsGroup');
+          const maskedEl = document.getElementById('regVerifyMaskedEmail');
+          if (maskedEl) maskedEl.textContent = data.masked_email || registerState.email;
+          showRegisterStep('verify');
+          startRegisterResendCooldown(45);
+        } else {
+          showRegisterError(data.detail || 'No se pudo completar el registro.');
+        }
+      } catch (err) {
+        showRegisterError('No se pudo conectar con el servidor.');
+      } finally {
+        setBtnLoading('registerSubmitBtn', 'registerSubmitText', 'registerSubmitIcon', 'registerSubmitSpinner', false, 'Enviando código...', 'Solicitar registro');
+      }
+    }
+
+    function startRegisterResendCooldown(seconds = 45) {
+      const btn = document.getElementById('regResendBtn');
+      if (registerState.cooldownTimer) {
+        clearInterval(registerState.cooldownTimer);
+        registerState.cooldownTimer = null;
+      }
+      registerState.cooldownSeconds = seconds;
+      const render = () => {
+        if (!btn) return;
+        if (registerState.cooldownSeconds > 0) {
+          btn.disabled = true;
+          btn.textContent = `Reenviar código (${registerState.cooldownSeconds}s)`;
+        } else {
+          btn.disabled = false;
+          btn.textContent = 'Reenviar código';
+        }
+      };
+      render();
+      registerState.cooldownTimer = setInterval(() => {
+        registerState.cooldownSeconds -= 1;
+        if (registerState.cooldownSeconds <= 0) {
+          registerState.cooldownSeconds = 0;
+          clearInterval(registerState.cooldownTimer);
+          registerState.cooldownTimer = null;
+        }
+        render();
+      }, 1000);
+    }
+
+    async function resendRegisterCode() {
+      if (registerState.cooldownSeconds > 0 || !registerState.email) return;
+      hideRegisterVerifyError();
+      const btn = document.getElementById('regResendBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Enviando...';
+      }
+      try {
+        const res = await fetch('/api/auth/register/resend', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: registerState.email })
+        });
+        const data = await res.json();
+        if (res.ok && data.status === 'success') {
+          clearOtpInputs('#regOtpInputsGroup');
+          startRegisterResendCooldown(45);
+        } else {
+          showRegisterVerifyError(data.detail || 'No se pudo reenviar el código.');
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Reenviar código';
+          }
+        }
+      } catch (err) {
+        showRegisterVerifyError('No se pudo conectar con el servidor.');
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Reenviar código';
+        }
+      }
+    }
+
+    async function handleRegisterVerify(e) {
+      e.preventDefault();
+      hideRegisterVerifyError();
+      const code = getOtpValue('#regOtpInputsGroup');
+      if (!/^\d{6}$/.test(code)) {
+        const firstEmpty = getOtpInputs('#regOtpInputsGroup').find(i => !i.value) || getOtpInputs('#regOtpInputsGroup')[0];
+        if (firstEmpty) firstEmpty.focus();
+        showRegisterVerifyError('Ingresa los 6 dígitos del código enviado a tu correo.');
+        return;
+      }
+
+      setBtnLoading('regVerifyBtn', 'regVerifyText', 'regVerifyIcon', 'regVerifySpinner', true, 'Verificando...', 'Verificar correo');
+      try {
+        const res = await fetch('/api/auth/register/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: registerState.email, code })
+        });
+        const data = await res.json();
+        if (res.ok && data.status === 'success') {
+          if (registerState.cooldownTimer) {
+            clearInterval(registerState.cooldownTimer);
+            registerState.cooldownTimer = null;
+          }
+          document.getElementById('registerForm')?.reset();
+          const emailBadge = document.getElementById('regSuccessEmail');
+          if (emailBadge) emailBadge.textContent = data.email || registerState.email;
+          showRegisterStep('success');
+        } else {
+          showRegisterVerifyError(data.detail || 'Código inválido o expirado.');
+        }
+      } catch (err) {
+        showRegisterVerifyError('No se pudo conectar con el servidor.');
+      } finally {
+        setBtnLoading('regVerifyBtn', 'regVerifyText', 'regVerifyIcon', 'regVerifySpinner', false, 'Verificando...', 'Verificar correo');
       }
     }
 
     async function handleLogin(e) {
       e.preventDefault();
       hideError();
-      const email = document.getElementById('emailInput').value.trim();
-      const password = document.getElementById('passwordInput').value;
+      hideLoginSuccess();
+      const emailEl = document.getElementById('emailInput');
+      const passwordEl = document.getElementById('passwordInput');
+      const email = emailEl.value.trim();
+      const password = passwordEl.value;
 
-      const btn = document.getElementById('submitBtn');
-      const btnText = document.getElementById('btnText');
-      const doorIcon = document.getElementById('doorIcon');
-      const btnSpinner = document.getElementById('btnSpinner');
+      if (!email) {
+        emailEl.focus();
+        if (typeof window.showGooeyValidation === 'function') {
+          window.showGooeyValidation(emailEl, 'Completa este campo', 'Ingresa tu usuario o correo electrónico.');
+        }
+        return;
+      }
 
-      btn.disabled = true;
-      btnText.textContent = "Ingresando...";
-      doorIcon.classList.add('hidden');
-      btnSpinner.classList.remove('hidden');
+      if (!password) {
+        passwordEl.focus();
+        if (typeof window.showGooeyValidation === 'function') {
+          window.showGooeyValidation(passwordEl, 'Completa este campo', 'Ingresa tu contraseña para continuar.');
+        }
+        return;
+      }
+
+      setBtnLoading('submitBtn', 'btnText', 'doorIcon', 'btnSpinner', true, 'Ingresando...', 'Entrar');
 
       try {
         const response = await fetch('/api/auth/login', {

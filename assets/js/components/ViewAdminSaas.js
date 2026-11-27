@@ -4,11 +4,12 @@
 
 import { ref, computed, onMounted } from 'vue';
 import ModalBase from './ModalBase.js';
+import HeaderSelect from './HeaderSelect.js';
 import { confirmDialog } from './ModalConfirm.js';
 
 export default {
   name: 'ViewAdminSaas',
-  components: { ModalBase },
+  components: { ModalBase, HeaderSelect },
   emits: ['toast'],
   setup(props, { emit }) {
     const users = ref([]);
@@ -17,12 +18,78 @@ export default {
       suscripciones_activas: 0,
       suscripciones_vencidas: 0,
       suscripciones_suspendidas: 0,
+      pendientes_aprobacion: 0,
       total_relojes_contratados: 0,
       total_relojes_activos: 0
     });
     const searchQuery = ref('');
     const filterStatus = ref('TODOS');
     const isLoading = ref(false);
+    const statusFilterOptions = [
+      { value: 'TODOS', label: 'Todas las cuentas', icon: 'ph-funnel' },
+      { value: 'PENDIENTE', label: 'Pendientes de aprobación', icon: 'ph-clock-countdown' },
+      { value: 'ACTIVA', label: 'Activas', icon: 'ph-check-circle' },
+      { value: 'VENCIDA', label: 'Vencidas', icon: 'ph-calendar-x' },
+      { value: 'SUSPENDIDA', label: 'Suspendidas', icon: 'ph-pause-circle' },
+      { value: 'RECHAZADO', label: 'Rechazadas', icon: 'ph-x-circle' }
+    ];
+    const hasActiveFilters = computed(() => !!searchQuery.value || filterStatus.value !== 'TODOS');
+    function resetFilters() {
+      searchQuery.value = '';
+      filterStatus.value = 'TODOS';
+    }
+
+    // Solicitudes Pendientes de Aprobación
+    const pendingUsers = computed(() => {
+      return users.value.filter(u => u.estado_aprobacion === 'PENDIENTE');
+    });
+
+    const isApproveModalOpen = ref(false);
+    const approvingUser = ref(null);
+    const isApproving = ref(false);
+    const approveForm = ref({
+      plan: 'MENSUAL',
+      dias_vigencia: 30,
+      max_relojes: 1,
+      max_empresas: 5,
+      notas: 'Cuenta aprobada por Administrador'
+    });
+
+    // Configuración de Correo del Sistema (SMTP Global)
+    const isSystemEmailModalOpen = ref(false);
+    const systemEmailConfigured = ref(false);
+    const systemEmailSaving = ref(false);
+    const systemEmailTesting = ref(false);
+    const showSmtpPassword = ref(false);
+    const adminNotificationEmail = ref('');
+    const systemEmailTestRecipient = ref('');
+    const systemEmailFeedback = ref({ type: '', message: '' });
+
+    // Modal Pruebas de Plantillas de Correo (desde menú Acciones)
+    const isEmailTemplatesTestModalOpen = ref(false);
+    const selectedTemplateType = ref('test');
+    const templateTestRecipient = ref('');
+    const templateTestSending = ref(false);
+    const templateTestFeedback = ref({ type: '', message: '' });
+    const EMAIL_TEMPLATE_OPTIONS = [
+      { id: 'test', label: 'Prueba de Conexión SMTP', desc: 'Verifica que el servidor saliente envía correctamente.', icon: 'ph-check-circle' },
+      { id: 'verify', label: 'Verificación de Registro (6 dígitos)', desc: 'Código enviado al usuario tras registrarse.', icon: 'ph-envelope-simple' },
+      { id: 'reset', label: 'Recuperación de Contraseña (6 dígitos)', desc: 'Código dinámico para restablecer contraseña.', icon: 'ph-key' },
+      { id: 'pending_admin', label: 'Aviso de Nuevo Registro al Admin', desc: 'Notificación de solicitud pendiente de autorización.', icon: 'ph-user-plus' },
+      { id: 'approved', label: 'Cuenta Aprobada al Usuario', desc: 'Bienvenida con plan, vigencia y botón de acceso.', icon: 'ph-seal-check' },
+      { id: 'report', label: 'Reporte de Asistencia', desc: 'Tabla de checadas, KPIs y notas adjuntas.', icon: 'ph-chart-bar' },
+      { id: 'dashboard_summary', label: 'Resumen de Inicio por Periodo', desc: 'KPIs ejecutivos, sucursales y tráfico diario.', icon: 'ph-presentation-chart' }
+    ];
+    const systemEmailForm = ref({
+      smtp_host: 'smtp.gmail.com',
+      smtp_port: 587,
+      smtp_security: 'STARTTLS',
+      smtp_user: '',
+      smtp_password: '',
+      remitente_nombre: 'ACCESS - Notificaciones',
+      remitente_email: '',
+      destinatario_default: ''
+    });
 
     // Modal Crear Usuario RH
     const isCreateModalOpen = ref(false);
@@ -62,13 +129,21 @@ export default {
     const filteredUsers = computed(() => {
       return users.value.filter(u => {
         const subState = u.subscription?.estado || 'VENCIDA';
-        if (filterStatus.value !== 'TODOS' && subState !== filterStatus.value) return false;
+        const aprobState = u.estado_aprobacion || 'APROBADO';
+        if (filterStatus.value === 'PENDIENTE') {
+          if (aprobState !== 'PENDIENTE') return false;
+        } else if (filterStatus.value === 'RECHAZADO') {
+          if (aprobState !== 'RECHAZADO') return false;
+        } else if (filterStatus.value !== 'TODOS' && subState !== filterStatus.value) {
+          return false;
+        }
         if (searchQuery.value.trim()) {
           const q = searchQuery.value.toLowerCase();
           return (
             (u.nombre || '').toLowerCase().includes(q) ||
             (u.email || '').toLowerCase().includes(q) ||
-            (u.username || '').toLowerCase().includes(q)
+            (u.username || '').toLowerCase().includes(q) ||
+            (u.empresa_solicitada || '').toLowerCase().includes(q)
           );
         }
         return true;
@@ -254,8 +329,209 @@ export default {
       }
     }
 
+    function openApproveModal(u) {
+      approvingUser.value = u;
+      approveForm.value = {
+        plan: u.subscription?.plan || 'MENSUAL',
+        dias_vigencia: 30,
+        max_relojes: u.subscription?.max_relojes ?? 1,
+        max_empresas: u.subscription?.max_empresas ?? 5,
+        notas: 'Cuenta aprobada por Administrador'
+      };
+      isApproveModalOpen.value = true;
+    }
+
+    async function confirmApproveUser() {
+      if (!approvingUser.value || isApproving.value) return;
+      isApproving.value = true;
+      try {
+        const res = await fetch(`/api/admin/users/${approvingUser.value.id}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(approveForm.value)
+        });
+        const data = await res.json();
+        if (res.ok) {
+          const mailNote = data.email_sent ? ' y notificada por correo' : '';
+          emit('toast', `Cuenta de ${approvingUser.value.nombre} aprobada${mailNote}`);
+          isApproveModalOpen.value = false;
+          approvingUser.value = null;
+          await fetchAdminUsers();
+        } else {
+          emit('toast', data.detail || 'No se pudo aprobar la cuenta', 'error');
+        }
+      } catch (e) {
+        emit('toast', 'Error de red al aprobar cuenta', 'error');
+      } finally {
+        isApproving.value = false;
+      }
+    }
+
+    async function rejectPendingUser(u) {
+      if (!u) return;
+      const confirmed = await confirmDialog({
+        title: `¿Rechazar solicitud de ${u.nombre}?`,
+        message: 'La cuenta permanecerá bloqueada y no podrá iniciar sesión.',
+        detail: `${u.email}${u.empresa_solicitada ? ' • ' + u.empresa_solicitada : ''}`,
+        variant: 'danger',
+        confirmLabel: 'Rechazar Solicitud'
+      });
+      if (!confirmed) return;
+
+      try {
+        const res = await fetch(`/api/admin/users/${u.id}/reject`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ motivo: 'Solicitud rechazada por Administrador' })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          emit('toast', `Solicitud de ${u.nombre} rechazada`);
+          await fetchAdminUsers();
+        } else {
+          emit('toast', data.detail || 'No se pudo rechazar la solicitud', 'error');
+        }
+      } catch (e) {
+        emit('toast', 'Error de red al rechazar solicitud', 'error');
+      }
+    }
+
+    async function fetchSystemEmailConfig() {
+      try {
+        const res = await fetch('/api/admin/email/config');
+        if (!res.ok) return;
+        const data = await res.json();
+        const cfg = data.config || {};
+        systemEmailConfigured.value = Boolean(cfg.is_configured);
+        adminNotificationEmail.value = data.admin_notification_email || '';
+        systemEmailForm.value = {
+          smtp_host: cfg.smtp_host || 'smtp.gmail.com',
+          smtp_port: cfg.smtp_port || 587,
+          smtp_security: cfg.smtp_security || 'STARTTLS',
+          smtp_user: cfg.smtp_user || '',
+          smtp_password: cfg.has_password ? '••••••••' : '',
+          remitente_nombre: cfg.remitente_nombre || 'ACCESS - Notificaciones',
+          remitente_email: cfg.remitente_email || '',
+          destinatario_default: cfg.destinatario_default || ''
+        };
+        if (!systemEmailTestRecipient.value) {
+          systemEmailTestRecipient.value = cfg.destinatario_default || data.admin_notification_email || cfg.smtp_user || '';
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function openSystemEmailModal() {
+      showSmtpPassword.value = false;
+      systemEmailFeedback.value = { type: '', message: '' };
+      await fetchSystemEmailConfig();
+      isSystemEmailModalOpen.value = true;
+    }
+
+    async function saveSystemEmailConfig() {
+      if (systemEmailSaving.value) return;
+      systemEmailSaving.value = true;
+      systemEmailFeedback.value = { type: '', message: '' };
+      try {
+        const res = await fetch('/api/admin/email/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(systemEmailForm.value)
+        });
+        const data = await res.json();
+        if (res.ok) {
+          systemEmailConfigured.value = Boolean(data.config?.is_configured);
+          adminNotificationEmail.value = data.admin_notification_email || '';
+          systemEmailFeedback.value = { type: 'success', message: data.message || 'Configuración SMTP guardada correctamente.' };
+          emit('toast', data.message || 'Correo del sistema guardado');
+        } else {
+          systemEmailFeedback.value = { type: 'error', message: data.detail || 'No se pudo guardar la configuración SMTP.' };
+          emit('toast', data.detail || 'No se pudo guardar la configuración SMTP', 'error');
+        }
+      } catch (e) {
+        systemEmailFeedback.value = { type: 'error', message: 'Error de red al guardar correo del sistema.' };
+        emit('toast', 'Error de red al guardar correo del sistema', 'error');
+      } finally {
+        systemEmailSaving.value = false;
+      }
+    }
+
+    async function testSystemEmailConfig() {
+      if (systemEmailTesting.value) return;
+      systemEmailTesting.value = true;
+      systemEmailFeedback.value = { type: '', message: '' };
+      try {
+        const payload = {
+          ...systemEmailForm.value,
+          to_email: (systemEmailTestRecipient.value || systemEmailForm.value.destinatario_default || systemEmailForm.value.smtp_user || '').trim()
+        };
+        const res = await fetch('/api/admin/email/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (res.ok) {
+          systemEmailFeedback.value = { type: 'success', message: data.message || `¡Correo de prueba enviado con éxito a ${payload.to_email}!` };
+          emit('toast', data.message || 'Correo de prueba enviado con éxito');
+        } else {
+          systemEmailFeedback.value = { type: 'error', message: data.detail || 'Error al enviar correo de prueba.' };
+          emit('toast', data.detail || 'Error al enviar correo de prueba', 'error');
+        }
+      } catch (e) {
+        systemEmailFeedback.value = { type: 'error', message: 'Error de red al probar correo del sistema.' };
+        emit('toast', 'Error de red al probar correo del sistema', 'error');
+      } finally {
+        systemEmailTesting.value = false;
+      }
+    }
+
+    async function openEmailTemplatesTestModal() {
+      templateTestFeedback.value = { type: '', message: '' };
+      await fetchSystemEmailConfig();
+      if (!templateTestRecipient.value) {
+        templateTestRecipient.value = systemEmailForm.value.destinatario_default || adminNotificationEmail.value || systemEmailForm.value.smtp_user || '';
+      }
+      isEmailTemplatesTestModalOpen.value = true;
+    }
+
+    async function sendSelectedTemplateTest() {
+      if (templateTestSending.value) return;
+      const to = (templateTestRecipient.value || '').trim();
+      if (!to || !to.includes('@')) {
+        templateTestFeedback.value = { type: 'error', message: 'Ingresa un correo destinatario válido.' };
+        return;
+      }
+      templateTestSending.value = true;
+      templateTestFeedback.value = { type: '', message: '' };
+      try {
+        const res = await fetch('/api/admin/email/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            template_type: selectedTemplateType.value,
+            to_email: to
+          })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          templateTestFeedback.value = { type: 'success', message: data.message || `Correo de muestra enviado a ${to}` };
+          emit('toast', `Muestra enviada a ${to}`);
+        } else {
+          templateTestFeedback.value = { type: 'error', message: data.detail || 'No se pudo enviar la muestra.' };
+          emit('toast', data.detail || 'No se pudo enviar la muestra', 'error');
+        }
+      } catch (e) {
+        templateTestFeedback.value = { type: 'error', message: 'Error de red al enviar la prueba.' };
+      } finally {
+        templateTestSending.value = false;
+      }
+    }
+
     onMounted(() => {
       fetchAdminUsers();
+      fetchSystemEmailConfig();
     });
 
     return {
@@ -263,7 +539,11 @@ export default {
       kpis,
       searchQuery,
       filterStatus,
+      statusFilterOptions,
+      hasActiveFilters,
+      resetFilters,
       filteredUsers,
+      pendingUsers,
       isLoading,
       isCreateModalOpen,
       newUserForm,
@@ -279,79 +559,204 @@ export default {
       quickToggleStatus,
       adjustClockQuota,
       deleteUserAccount,
-      fetchAdminUsers
+      fetchAdminUsers,
+      isApproveModalOpen,
+      approvingUser,
+      isApproving,
+      approveForm,
+      openApproveModal,
+      confirmApproveUser,
+      rejectPendingUser,
+      isSystemEmailModalOpen,
+      systemEmailConfigured,
+      systemEmailSaving,
+      systemEmailTesting,
+      showSmtpPassword,
+      adminNotificationEmail,
+      systemEmailTestRecipient,
+      systemEmailFeedback,
+      systemEmailForm,
+      openSystemEmailModal,
+      saveSystemEmailConfig,
+      testSystemEmailConfig,
+      isEmailTemplatesTestModalOpen,
+      selectedTemplateType,
+      templateTestRecipient,
+      templateTestSending,
+      templateTestFeedback,
+      EMAIL_TEMPLATE_OPTIONS,
+      openEmailTemplatesTestModal,
+      sendSelectedTemplateTest
     };
   },
   template: `
-    <div class="w-full space-y-5 animate-in fade-in duration-150">
+    <div class="w-full flex-1 flex flex-col space-y-5 animate-in fade-in duration-150">
 
       <!-- 5 KPIS DE SUSCRIPCIONES Y RELOJES -->
-      <div class="grid grid-cols-2 lg:grid-cols-5 gap-4">
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-4 shrink-0">
         <div class="bg-white rounded-3xl px-6 py-4 border border-charcoal-200 shadow-sm flex items-center gap-4">
-          <span class="text-4xl font-black text-charcoal-900">{{ kpis.total_usuarios_rh }}</span>
-          <div>
+          <span class="text-4xl lg:text-5xl font-black text-charcoal-900 tracking-tight leading-none">{{ kpis.total_usuarios_rh }}</span>
+          <div class="min-w-0">
             <p class="text-sm font-bold text-charcoal-900">Usuarios RH</p>
             <p class="text-[11px] text-charcoal-400">registrados</p>
           </div>
-        <i class="ph ph-users-three text-2xl text-charcoal-300 ml-auto shrink-0"></i>
+          <i class="ph ph-users-three text-2xl text-charcoal-300 ml-auto shrink-0"></i>
         </div>
         <div class="bg-white rounded-3xl px-6 py-4 border border-charcoal-200 shadow-sm flex items-center gap-4">
-          <span class="text-4xl font-black text-charcoal-900">{{ kpis.suscripciones_activas }}</span>
-          <div>
+          <span class="text-4xl lg:text-5xl font-black text-charcoal-900 tracking-tight leading-none">{{ kpis.suscripciones_activas }}</span>
+          <div class="min-w-0">
             <p class="text-sm font-bold text-charcoal-900">Activas</p>
             <p class="text-[11px] text-charcoal-400">con acceso vigente</p>
           </div>
-        <i class="ph ph-check-circle text-2xl text-charcoal-300 ml-auto shrink-0"></i>
+          <i class="ph ph-check-circle text-2xl text-charcoal-300 ml-auto shrink-0"></i>
         </div>
         <div class="bg-white rounded-3xl px-6 py-4 border border-charcoal-200 shadow-sm flex items-center gap-4">
-          <span class="text-4xl font-black text-charcoal-900">{{ kpis.suscripciones_vencidas }}</span>
-          <div>
+          <span class="text-4xl lg:text-5xl font-black text-charcoal-900 tracking-tight leading-none">{{ kpis.suscripciones_vencidas }}</span>
+          <div class="min-w-0">
             <p class="text-sm font-bold text-charcoal-900">Vencidas</p>
             <p class="text-[11px] text-charcoal-400">requieren renovación</p>
           </div>
-        <i class="ph ph-clock-countdown text-2xl text-charcoal-300 ml-auto shrink-0"></i>
+          <i class="ph ph-clock-countdown text-2xl text-charcoal-300 ml-auto shrink-0"></i>
         </div>
         <div class="bg-white rounded-3xl px-6 py-4 border border-charcoal-200 shadow-sm flex items-center gap-4">
-          <span class="text-4xl font-black text-charcoal-900">{{ kpis.suscripciones_suspendidas }}</span>
-          <div>
+          <span class="text-4xl lg:text-5xl font-black text-charcoal-900 tracking-tight leading-none">{{ kpis.suscripciones_suspendidas }}</span>
+          <div class="min-w-0">
             <p class="text-sm font-bold text-charcoal-900">Suspendidas</p>
             <p class="text-[11px] text-charcoal-400">pausadas manualmente</p>
           </div>
-        <i class="ph ph-pause-circle text-2xl text-charcoal-300 ml-auto shrink-0"></i>
+          <i class="ph ph-pause-circle text-2xl text-charcoal-300 ml-auto shrink-0"></i>
         </div>
         <div class="bg-white rounded-3xl px-6 py-4 border border-charcoal-200 shadow-sm flex items-center gap-4 col-span-2 lg:col-span-1">
-          <span class="text-2xl font-black mono-code text-charcoal-900">{{ kpis.total_relojes_activos || 0 }}<span class="text-charcoal-400 text-lg">/{{ kpis.total_relojes_contratados || 0 }}</span></span>
-          <div>
+          <span class="text-4xl lg:text-5xl font-black text-charcoal-900 tracking-tight leading-none">{{ kpis.total_relojes_activos || 0 }}<span class="text-charcoal-300 text-xl lg:text-2xl font-bold">/{{ kpis.total_relojes_contratados || 0 }}</span></span>
+          <div class="min-w-0">
             <p class="text-sm font-bold text-charcoal-900">Relojes Contratados</p>
             <p class="text-[11px] text-charcoal-400">en uso / pagados</p>
           </div>
-        <i class="ph ph-fingerprint text-2xl text-charcoal-300 ml-auto shrink-0"></i>
+          <i class="ph ph-fingerprint text-2xl text-charcoal-300 ml-auto shrink-0"></i>
+        </div>
+      </div>
+
+      <!-- SOLICITUDES PENDIENTES DE APROBACIÓN -->
+      <div
+        v-if="pendingUsers.length > 0"
+        class="bg-white rounded-3xl border border-charcoal-200 shadow-sm overflow-hidden shrink-0">
+        <div class="px-6 py-4 border-b border-charcoal-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-charcoal-50">
+          <div class="flex items-center gap-2.5">
+            <span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-clock-countdown text-lg text-charcoal-400"></i></span>
+            <div>
+              <div class="flex items-center gap-2">
+                <h3 class="text-sm font-semibold text-charcoal-900">Solicitudes pendientes de aprobación</h3>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-charcoal-100 text-charcoal-700 mono-code">
+                  {{ pendingUsers.length }}
+                </span>
+              </div>
+              <p class="text-[11px] text-charcoal-400 mt-0.5">
+                Nuevos usuarios que solicitaron acceso desde el login. Autoriza su cuenta para asignarles plan y habilitar su entrada.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="divide-y divide-charcoal-100">
+          <div
+            v-for="u in pendingUsers"
+            :key="'pending-' + u.id"
+            class="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-charcoal-50/50 transition-colors">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-9 h-9 rounded-full bg-charcoal-100 text-charcoal-700 flex items-center justify-center text-xs font-bold shrink-0">
+                {{ (u.nombre || 'U').slice(0, 2).toUpperCase() }}
+              </div>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="font-bold text-sm text-charcoal-900 truncate">{{ u.nombre }}</span>
+                  <span
+                    v-if="u.empresa_solicitada"
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-charcoal-100 text-charcoal-700 text-[10px] font-semibold">
+                    <i class="ph ph-buildings text-xs text-charcoal-400"></i>
+                    {{ u.empresa_solicitada }}
+                  </span>
+                  <span
+                    v-if="u.email_verificado"
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#18181B] text-white text-[10px] font-semibold">
+                    <i class="ph ph-seal-check text-xs text-white"></i>
+                    Correo verificado
+                  </span>
+                  <span
+                    v-else
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-charcoal-100 text-charcoal-500 text-[10px] font-semibold">
+                    <i class="ph ph-envelope-simple text-xs"></i>
+                    Sin verificar correo
+                  </span>
+                </div>
+                <div class="text-[11px] text-charcoal-500 mono-code truncate">
+                  {{ u.email }} • @{{ u.username }} • {{ u.created_at }}
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              <button
+                type="button"
+                @click="rejectPendingUser(u)"
+                class="h-9 px-3.5 rounded-2xl bg-white hover:bg-rose-50 border border-charcoal-200 hover:border-rose-200 text-rose-600 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all shadow-xs">
+                <i class="ph ph-x-circle text-sm"></i>
+                <span>Rechazar</span>
+              </button>
+              <button
+                type="button"
+                @click="openApproveModal(u)"
+                class="h-9 px-4 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs">
+                <i class="ph ph-check-circle text-sm"></i>
+                <span>Aprobar acceso</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
       <!-- BARRA DE BÚSQUEDA, FILTRO Y ALTA -->
-      <div class="bg-white rounded-3xl p-4 border border-charcoal-200 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+      <div class="bg-white rounded-3xl p-4 border border-charcoal-200 shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 shrink-0">
         <div class="relative flex-1 max-w-md">
           <i class="ph ph-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-charcoal-400"></i>
           <input
             v-model="searchQuery"
             type="text"
-            placeholder="Buscar cliente por nombre, correo o usuario..."
+            placeholder="Buscar cliente por nombre, correo, usuario o empresa..."
             class="w-full pl-10 pr-4 py-2 text-xs bg-offwhite border border-charcoal-200 rounded-full focus:outline-none focus:ring-2 focus:ring-charcoal-900">
         </div>
 
-        <div class="flex items-center gap-2.5 flex-wrap">
-          <span class="text-xs font-semibold text-charcoal-500">Estatus:</span>
-          <select v-model="filterStatus" class="px-3.5 py-2 rounded-full border border-charcoal-200 text-xs font-semibold bg-white">
-            <option value="TODOS">Todas las Cuentas</option>
-            <option value="ACTIVA">Activas</option>
-            <option value="VENCIDA">Vencidas</option>
-            <option value="SUSPENDIDA">Suspendidas</option>
-          </select>
+        <div class="flex items-center gap-2 flex-wrap">
+          <HeaderSelect
+            v-model="filterStatus"
+            :options="statusFilterOptions"
+            icon="ph-funnel"
+            ariaLabel="Filtrar por estatus de cuenta"
+            menuWidth="w-64"
+            compact
+          />
+
+          <button
+            v-if="hasActiveFilters"
+            type="button"
+            @click="resetFilters"
+            class="h-9 px-3 rounded-2xl border border-charcoal-200 bg-offwhite hover:bg-charcoal-100 text-charcoal-600 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors">
+            <i class="ph ph-arrow-counter-clockwise text-sm"></i>
+            <span>Limpiar</span>
+          </button>
+
+          <button
+            type="button"
+            @click="openSystemEmailModal"
+            class="h-9 px-3 rounded-2xl border border-charcoal-200 hover:border-charcoal-300 bg-white hover:bg-charcoal-50 text-xs font-bold text-charcoal-800 inline-flex items-center gap-1.5 cursor-pointer transition-all shadow-xs whitespace-nowrap">
+            <span class="w-1.5 h-1.5 rounded-full" :class="systemEmailConfigured ? 'bg-emerald-500' : 'bg-rose-500'"></span>
+            <i class="ph ph-envelope-simple text-sm text-charcoal-600"></i>
+            <span>Correo del Sistema</span>
+          </button>
+
           <button
             type="button"
             @click="openCreateUserModal"
-            class="px-4 py-2 rounded-full bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-2xs whitespace-nowrap">
+            class="h-9 px-4 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs whitespace-nowrap">
             <i class="ph ph-user-plus text-sm"></i>
             <span>Nuevo Usuario RH</span>
           </button>
@@ -359,8 +764,18 @@ export default {
       </div>
 
       <!-- TABLA DE CLIENTES RH Y SUSCRIPCIONES -->
-      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm overflow-hidden">
-        <div class="overflow-x-auto">
+      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm overflow-hidden flex-1 flex flex-col">
+        <div v-if="!filteredUsers.length" class="flex-1 flex flex-col items-center justify-center p-10 text-center min-h-[280px]">
+          <i class="ph ph-users-three text-5xl text-charcoal-300 mb-3"></i>
+          <p class="text-sm font-bold text-charcoal-800">
+            {{ users.length === 0 ? 'Sin clientes RH registrados' : 'No hay clientes que coincidan con el filtro' }}
+          </p>
+          <p class="text-[11px] text-charcoal-400 mt-1 max-w-sm">
+            {{ users.length === 0 ? 'Registra un nuevo usuario RH o autoriza las solicitudes de acceso recibidas desde el login.' : 'Prueba ajustando el texto de búsqueda o el estatus seleccionado.' }}
+          </p>
+        </div>
+
+        <div v-else class="overflow-x-auto">
           <table class="w-full text-left border-collapse">
             <thead>
               <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50">
@@ -369,9 +784,9 @@ export default {
                 <th class="py-3.5 px-4">Plan Contratado</th>
                 <th class="py-3.5 px-4">Estatus Suscripción</th>
                 <th class="py-3.5 px-4">Corte / Vencimiento</th>
-                <th class="py-3.5 px-4">Relojes Contratados (Cobro por Reloj)</th>
+                <th class="py-3.5 px-4">Relojes Contratados</th>
                 <th class="py-3.5 px-4">Empresas</th>
-                <th class="py-3.5 px-6 text-right">Moderación y Suscripción</th>
+                <th class="py-3.5 px-6 text-right">Gestión</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-charcoal-100 text-xs">
@@ -386,12 +801,25 @@ export default {
                       <div class="flex items-center gap-2 flex-wrap">
                         <span class="font-bold text-charcoal-900 text-sm">{{ u.nombre }}</span>
                         <span
-                          v-if="!u.activo"
+                          v-if="u.estado_aprobacion === 'PENDIENTE'"
+                          class="px-2 py-0.5 rounded-full bg-charcoal-100 text-[10px] font-bold text-charcoal-700">
+                          Pendiente de aprobación
+                        </span>
+                        <span
+                          v-else-if="u.estado_aprobacion === 'RECHAZADO'"
+                          class="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-[10px] font-bold text-rose-600">
+                          Rechazada
+                        </span>
+                        <span
+                          v-else-if="!u.activo"
                           class="text-[11px] font-semibold text-rose-600">
                           Cuenta bloqueada
                         </span>
                       </div>
-                      <div class="text-[11px] text-charcoal-500 mono-code">{{ u.email }} • @{{ u.username }}</div>
+                      <div class="text-[11px] text-charcoal-500 mono-code">
+                        {{ u.email }} • @{{ u.username }}
+                        <span v-if="u.empresa_solicitada" class="text-charcoal-400">• {{ u.empresa_solicitada }}</span>
+                      </div>
                     </div>
                   </div>
                 </td>
@@ -402,6 +830,19 @@ export default {
                 </td>
                 <td class="py-4 px-4">
                   <span
+                    v-if="u.estado_aprobacion === 'PENDIENTE'"
+                    class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-charcoal-700">
+                    <span class="w-1.5 h-1.5 rounded-full bg-charcoal-400"></span>
+                    PENDIENTE
+                  </span>
+                  <span
+                    v-else-if="u.estado_aprobacion === 'RECHAZADO'"
+                    class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-600">
+                    <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                    RECHAZADA
+                  </span>
+                  <span
+                    v-else
                     class="inline-flex items-center gap-1.5 text-[11px] font-semibold"
                     :class="u.subscription?.is_active ? 'text-charcoal-900' : (u.subscription?.estado === 'SUSPENDIDA' ? 'text-charcoal-500' : 'text-rose-600')">
                     <span class="w-1.5 h-1.5 rounded-full" :class="u.subscription?.is_active ? 'bg-emerald-500' : (u.subscription?.estado === 'SUSPENDIDA' ? 'bg-charcoal-300' : 'bg-rose-500')"></span>
@@ -445,28 +886,44 @@ export default {
                   </span>
                   <div class="text-[10px] text-charcoal-400">Datos internos ocultos</div>
                 </td>
-                <td class="py-4 px-6 text-right space-x-1.5 whitespace-nowrap">
-                  <button
-                    v-if="!u.subscription?.is_active"
-                    type="button"
-                    @click="quickToggleStatus(u, 'ACTIVA')"
-                    class="px-3 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-900 text-[11px] font-semibold transition-colors cursor-pointer">
-                    <i class="ph ph-check-circle"></i> Activar (+30d)
-                  </button>
-                  <button
-                    v-else
-                    type="button"
-                    @click="quickToggleStatus(u, 'SUSPENDIDA')"
-                    class="px-3 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-900 text-[11px] font-semibold transition-colors cursor-pointer">
-                    <i class="ph ph-pause-circle"></i> Suspender
-                  </button>
+                <td class="py-4 px-6 text-right whitespace-nowrap"><div class="inline-flex items-center justify-end gap-1.5">
+                  <template v-if="u.estado_aprobacion === 'PENDIENTE'">
+                    <button
+                      type="button"
+                      @click="openApproveModal(u)"
+                      class="h-8 px-3 rounded-2xl bg-[#18181B] hover:bg-black text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shadow-2xs">
+                      <i class="ph ph-check-circle"></i> Aprobar
+                    </button>
+                    <button
+                      type="button"
+                      @click="rejectPendingUser(u)"
+                      class="h-8 px-3 rounded-2xl border border-charcoal-200 bg-white hover:bg-rose-50 hover:border-rose-200 text-rose-600 text-[11px] font-semibold inline-flex items-center gap-1 transition-all cursor-pointer shadow-xs">
+                      <i class="ph ph-x-circle"></i> Rechazar
+                    </button>
+                  </template>
+                  <template v-else>
+                    <button
+                      v-if="!u.subscription?.is_active"
+                      type="button"
+                      @click="quickToggleStatus(u, 'ACTIVA')"
+                      class="h-8 px-3 rounded-2xl border border-charcoal-200 hover:border-charcoal-300 bg-white hover:bg-charcoal-50 text-charcoal-800 text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer shadow-xs">
+                      <i class="ph ph-check-circle"></i> Activar (+30d)
+                    </button>
+                    <button
+                      v-else
+                      type="button"
+                      @click="quickToggleStatus(u, 'SUSPENDIDA')"
+                      class="h-8 px-3 rounded-2xl border border-charcoal-200 hover:border-charcoal-300 bg-white hover:bg-charcoal-50 text-charcoal-800 text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer shadow-xs">
+                      <i class="ph ph-pause-circle"></i> Suspender
+                    </button>
+                  </template>
                   <button
                     type="button"
                     @click="openEditSubscription(u)"
-                    class="px-3.5 py-1.5 rounded-full bg-[#18181B] hover:bg-black text-white text-[11px] font-bold transition-colors cursor-pointer">
+                    class="h-8 px-3.5 rounded-2xl bg-[#18181B] hover:bg-black text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shadow-2xs">
                     <i class="ph ph-sliders-horizontal"></i> Moderar
                   </button>
-                </td>
+                </div></td>
               </tr>
             </tbody>
           </table>
@@ -551,7 +1008,7 @@ export default {
           <button
             type="button"
             @click="deleteUserAccount(editingUser)"
-            class="px-4 py-2 rounded-full text-rose-600 hover:bg-rose-50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors">
+            class="h-9 px-4 rounded-2xl text-rose-600 hover:bg-rose-50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors">
             <i class="ph ph-trash text-sm"></i>
             <span>Eliminar Cuenta</span>
           </button>
@@ -739,6 +1196,241 @@ export default {
               </div>
             </div>
 
+          </div>
+        </div>
+      </ModalBase>
+
+      <!-- MODAL: APROBAR SOLICITUD DE REGISTRO -->
+      <ModalBase
+        v-if="isApproveModalOpen && approvingUser"
+        title="Autorizar Acceso de Nuevo Cliente"
+        :subtitle="approvingUser.nombre + ' (' + approvingUser.email + ')'"
+        :confirmLabel="isApproving ? 'Aprobando...' : 'Aprobar y Notificar'"
+        :confirmDisabled="isApproving"
+        size="lg"
+        @close="isApproveModalOpen = false"
+        @confirm="confirmApproveUser">
+        <div class="space-y-4 text-xs">
+          <div class="p-3.5 rounded-2xl bg-offwhite border border-charcoal-200 flex items-center gap-3">
+            <div class="w-9 h-9 rounded-full bg-[#18181B] text-white flex items-center justify-center text-xs font-bold shrink-0">
+              {{ (approvingUser.nombre || 'U').slice(0, 2).toUpperCase() }}
+            </div>
+            <div class="min-w-0">
+              <div class="font-bold text-charcoal-900 text-sm truncate">{{ approvingUser.nombre }}</div>
+              <div class="text-[11px] text-charcoal-500 mono-code truncate">
+                {{ approvingUser.email }}
+                <span v-if="approvingUser.empresa_solicitada"> • {{ approvingUser.empresa_solicitada }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Plan</label>
+              <select v-model="approveForm.plan" class="w-full px-3 py-2.5 rounded-xl border border-charcoal-200 bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                <option value="MENSUAL">MENSUAL</option>
+                <option value="ANUAL ENTERPRISE">ANUAL ENTERPRISE</option>
+                <option value="PRUEBA">PRUEBA (TRIAL)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Días Vigencia</label>
+              <input v-model.number="approveForm.dias_vigencia" type="number" min="1"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Relojes</label>
+              <input v-model.number="approveForm.max_relojes" type="number" min="0"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Empresas</label>
+              <input v-model.number="approveForm.max_empresas" type="number" min="1"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+          </div>
+
+          <div>
+            <label class="block font-bold text-charcoal-800 mb-1">Notas de autorización</label>
+            <input v-model="approveForm.notas" type="text" placeholder="Ej: Cuenta autorizada por administración"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+          </div>
+        </div>
+      </ModalBase>
+
+      <!-- MODAL: CONFIGURACIÓN DE CORREO DEL SISTEMA (SMTP GLOBAL) -->
+      <ModalBase
+        v-if="isSystemEmailModalOpen"
+        title="Correo del Sistema (SMTP)"
+        subtitle="Servidor global para envío de códigos de recuperación (6 dígitos) y avisos de aprobación."
+        :confirmLabel="systemEmailSaving ? 'Guardando...' : 'Guardar Configuración'"
+        :confirmDisabled="systemEmailSaving"
+        size="xl"
+        @close="isSystemEmailModalOpen = false"
+        @confirm="saveSystemEmailConfig">
+
+        <template #footer-left>
+          <button
+            type="button"
+            @click="testSystemEmailConfig"
+            :disabled="systemEmailTesting"
+            class="h-9 px-4 rounded-2xl border border-charcoal-200 hover:border-charcoal-300 bg-white hover:bg-charcoal-50 text-charcoal-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all shadow-xs disabled:opacity-60">
+            <i class="ph ph-paper-plane-tilt text-sm"></i>
+            <span>{{ systemEmailTesting ? 'Enviando prueba...' : 'Enviar Prueba' }}</span>
+          </button>
+        </template>
+
+        <div class="space-y-4 text-xs">
+          <div class="p-3.5 rounded-2xl bg-offwhite border border-charcoal-200 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="w-2 h-2 rounded-full" :class="systemEmailConfigured ? 'bg-emerald-500' : 'bg-rose-500'"></span>
+              <span class="font-semibold text-charcoal-800">
+                {{ systemEmailConfigured ? 'Servicio SMTP del sistema activo' : 'Falta configurar servidor SMTP para envío automático' }}
+              </span>
+            </div>
+            <span v-if="adminNotificationEmail" class="text-[11px] text-charcoal-500 mono-code">
+              Avisos a: <b class="text-charcoal-800">{{ adminNotificationEmail }}</b>
+            </span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Servidor SMTP (Host)</label>
+              <input v-model="systemEmailForm.smtp_host" type="text" placeholder="smtp.gmail.com"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Puerto</label>
+              <input v-model.number="systemEmailForm.smtp_port" type="number" placeholder="587"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Seguridad</label>
+              <select v-model="systemEmailForm.smtp_security" class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                <option value="STARTTLS">STARTTLS (587)</option>
+                <option value="SSL/TLS">SSL/TLS (465)</option>
+                <option value="NONE">Sin cifrado</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Usuario / Correo Remitente</label>
+              <input v-model="systemEmailForm.smtp_user" type="email" placeholder="correo@empresa.com"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label class="font-bold text-charcoal-800">Contraseña de Aplicación</label>
+                <button type="button" @click="showSmtpPassword = !showSmtpPassword" class="text-[10px] text-charcoal-500 hover:text-charcoal-900 font-semibold cursor-pointer">
+                  {{ showSmtpPassword ? 'Ocultar' : 'Mostrar' }}
+                </button>
+              </div>
+              <input v-model="systemEmailForm.smtp_password" :type="showSmtpPassword ? 'text' : 'password'" placeholder="Contraseña SMTP o App Password"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Nombre del Remitente</label>
+              <input v-model="systemEmailForm.remitente_nombre" type="text" placeholder="ACCESS - Notificaciones"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">Correo del Administrador (Avisos de Registro)</label>
+              <input v-model="systemEmailForm.destinatario_default" type="email" placeholder="tu_correo@gmail.com"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+          </div>
+
+          <!-- Probar envío de correo -->
+          <div class="p-4 rounded-2xl bg-offwhite border border-charcoal-200 space-y-2.5">
+            <label class="block font-bold text-charcoal-800">Probar envío de correo</label>
+            <div class="flex flex-col sm:flex-row gap-2.5">
+              <input
+                v-model="systemEmailTestRecipient"
+                type="email"
+                placeholder="Destinatario de prueba (ej. tu_correo@gmail.com)"
+                class="flex-1 px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+              <button
+                type="button"
+                @click="testSystemEmailConfig"
+                :disabled="systemEmailTesting"
+                class="h-10 px-5 rounded-2xl bg-white hover:bg-charcoal-50 border border-charcoal-200 hover:border-charcoal-300 text-charcoal-800 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-all shadow-xs disabled:opacity-60 shrink-0">
+                <i class="ph ph-paper-plane-tilt text-sm"></i>
+                <span>{{ systemEmailTesting ? 'Enviando prueba...' : 'Enviar Correo de Prueba' }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="systemEmailFeedback.message"
+            class="p-3.5 rounded-2xl border text-xs font-medium flex items-center gap-2.5"
+            :class="systemEmailFeedback.type === 'success'
+              ? 'bg-offwhite border-charcoal-200 text-charcoal-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'">
+            <i :class="['ph text-base shrink-0', systemEmailFeedback.type === 'success' ? 'ph-check-circle text-charcoal-700' : 'ph-warning-circle text-rose-600']"></i>
+            <span>{{ systemEmailFeedback.message }}</span>
+          </div>
+        </div>
+      </ModalBase>
+
+      <!-- MODAL: PRUEBAS DE PLANTILLAS DE CORREO -->
+      <ModalBase
+        v-if="isEmailTemplatesTestModalOpen"
+        title="Pruebas de Correo"
+        subtitle="Elige la plantilla HTML que deseas enviar como muestra a tu bandeja de entrada."
+        :confirmLabel="templateTestSending ? 'Enviando...' : 'Enviar Prueba'"
+        :confirmDisabled="templateTestSending"
+        size="lg"
+        @close="isEmailTemplatesTestModalOpen = false"
+        @confirm="sendSelectedTemplateTest">
+        <div class="space-y-4 text-xs">
+          <div>
+            <label class="block font-bold text-charcoal-800 mb-2">Tipo de plantilla</label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                v-for="tpl in EMAIL_TEMPLATE_OPTIONS"
+                :key="tpl.id"
+                type="button"
+                @click="selectedTemplateType = tpl.id"
+                class="p-3 rounded-2xl border text-left flex items-start gap-3 transition-all cursor-pointer"
+                :class="selectedTemplateType === tpl.id
+                  ? 'bg-[#18181B] text-white border-[#18181B] shadow-xs'
+                  : 'bg-white hover:bg-charcoal-50 text-charcoal-800 border-charcoal-200'">
+                <i
+                  :class="['ph', tpl.icon, 'text-lg shrink-0 mt-0.5', selectedTemplateType === tpl.id ? 'text-white' : 'text-charcoal-500']"></i>
+                <div class="min-w-0">
+                  <div class="font-bold leading-tight">{{ tpl.label }}</div>
+                  <div
+                    class="text-[11px] mt-0.5 leading-snug"
+                    :class="selectedTemplateType === tpl.id ? 'text-charcoal-300' : 'text-charcoal-500'">
+                    {{ tpl.desc }}
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label class="block font-bold text-charcoal-800 mb-1">Correo destinatario</label>
+            <input
+              v-model="templateTestRecipient"
+              type="email"
+              placeholder="tu_correo@gmail.com"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+          </div>
+
+          <div
+            v-if="templateTestFeedback.message"
+            class="p-3.5 rounded-2xl border text-xs font-medium flex items-center gap-2.5"
+            :class="templateTestFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'">
+            <i :class="['ph text-base shrink-0', templateTestFeedback.type === 'success' ? 'ph-check-circle text-emerald-600' : 'ph-warning-circle text-rose-600']"></i>
+            <span>{{ templateTestFeedback.message }}</span>
           </div>
         </div>
       </ModalBase>
