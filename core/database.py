@@ -56,13 +56,19 @@ class DualCursor:
                 q = q.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
             if is_insert and "ON CONFLICT DO NOTHING" not in q.upper():
                 try:
+                    self._cur.execute("SAVEPOINT _dual_insert")
                     self._cur.execute(q.rstrip().rstrip(";") + " RETURNING id", params)
                     row = self._cur.fetchone()
+                    self._cur.execute("RELEASE SAVEPOINT _dual_insert")
                     if row and "id" in row:
                         self.lastrowid = row["id"]
                     return self
                 except Exception:
-                    pass
+                    try:
+                        self._cur.execute("ROLLBACK TO SAVEPOINT _dual_insert")
+                        self._cur.execute("RELEASE SAVEPOINT _dual_insert")
+                    except Exception:
+                        pass
             self._cur.execute(q, params)
         else:
             self._cur.execute(q, params)
