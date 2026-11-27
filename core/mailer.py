@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 
 import requests
+import config
 import core.database as db
 
 ASSETS_DIR = Path(__file__).parent.parent / "assets"
@@ -84,6 +85,44 @@ def _render_email_icon_png(icon_name: str, size: int = 48) -> Optional[bytes]:
         return buf.getvalue()
     except Exception:
         return None
+
+
+def get_email_cid_png_bytes(cid: str) -> Optional[bytes]:
+    """Devuelve los bytes PNG de un recurso CID usado en plantillas de correo."""
+    cid = (cid or "").strip()
+    if cid == "access-logo-extended":
+        ext_path = ASSETS_DIR / "access_extended.png"
+        return ext_path.read_bytes() if ext_path.exists() else None
+    if cid == "access-logo-white":
+        return _load_logo_png_bytes("access_light.ico", size=96)
+    if cid == "access-logo-dark":
+        return _load_logo_png_bytes("access_dark.ico", size=64)
+    if cid.startswith("email-icon-"):
+        icon_name = cid[len("email-icon-"):]
+        if icon_name in ("check", "mail", "key", "user-plus", "chart"):
+            return _render_email_icon_png(icon_name, size=48)
+    return None
+
+
+def _rewrite_cid_to_public_urls(html_content: str) -> str:
+    """Reemplaza referencias cid: por URLs HTTPS públicas para envíos vía API HTTP (Brevo/Resend)."""
+    if not html_content or "cid:" not in html_content:
+        return html_content
+    base_url = (getattr(config, "PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
+    if not base_url:
+        return html_content
+    out = html_content.replace("cid:access-logo-extended", f"{base_url}/assets/access_extended.png")
+    for cid in (
+        "access-logo-white",
+        "access-logo-dark",
+        "email-icon-check",
+        "email-icon-mail",
+        "email-icon-key",
+        "email-icon-user-plus",
+        "email-icon-chart",
+    ):
+        out = out.replace(f"cid:{cid}", f"{base_url}/api/public/email-cid/{cid}.png")
+    return out
 
 
 def _send_via_brevo(
@@ -212,6 +251,7 @@ def send_email_message(
             return {"ok": False, "error": f"Falta la API Key de {provider}."}
         if "@" not in sender_email:
             return {"ok": False, "error": "Debes indicar un correo remitente válido verificado."}
+        resolved_html = _rewrite_cid_to_public_urls(html_content)
         if provider == "BREVO":
             return _send_via_brevo(
                 api_key=password,
@@ -219,7 +259,7 @@ def send_email_message(
                 sender_email=sender_email,
                 to_email=to_email,
                 subject=subject,
-                html_content=html_content,
+                html_content=resolved_html,
                 text_content=plain_fallback,
                 attachment_filename=attachment_filename,
                 attachment_bytes=attachment_bytes,
@@ -230,7 +270,7 @@ def send_email_message(
             sender_email=sender_email,
             to_email=to_email,
             subject=subject,
-            html_content=html_content,
+            html_content=resolved_html,
             text_content=plain_fallback,
             attachment_filename=attachment_filename,
             attachment_bytes=attachment_bytes,

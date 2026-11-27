@@ -655,6 +655,19 @@ async def api_admin_reject_user(
     return {"status": "success", "message": "Solicitud de registro rechazada."}
 
 
+@app.get("/api/public/email-cid/{cid}.png")
+async def api_public_email_cid_image(cid: str):
+    """Sirve en PNG los logos e íconos de plantillas de correo para envíos vía API HTTP (Brevo/Resend)."""
+    png_bytes = mailer.get_email_cid_png_bytes(cid)
+    if not png_bytes:
+        raise HTTPException(status_code=404, detail="Imagen no encontrada.")
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"}
+    )
+
+
 @app.get("/api/admin/email/config")
 async def api_admin_get_email_config(admin_user: Dict[str, Any] = Depends(require_saas_admin)):
     return {
