@@ -3,6 +3,7 @@ ACCESS — Servicio de Envío de Correos y Generación de Reportes (SMTP)
 Soporta Gmail (Contraseñas de aplicación), Outlook / Office 365 y servidores SMTP corporativos.
 """
 
+import base64
 import html
 import io
 import smtplib
@@ -16,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Optional
 
+import requests
 import core.database as db
 
 ASSETS_DIR = Path(__file__).parent.parent / "assets"
@@ -84,6 +86,99 @@ def _render_email_icon_png(icon_name: str, size: int = 48) -> Optional[bytes]:
         return None
 
 
+def _send_via_brevo(
+    api_key: str,
+    sender_name: str,
+    sender_email: str,
+    to_email: str,
+    subject: str,
+    html_content: str,
+    text_content: str,
+    attachment_filename: Optional[str] = None,
+    attachment_bytes: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Envía correos por API HTTP de Brevo (puerto 443, plan gratuito 300/día)."""
+    payload: Dict[str, Any] = {
+        "sender": {"name": sender_name or "ACCESS", "email": sender_email},
+        "to": [{"email": to_email}],
+        "subject": subject,
+        "htmlContent": html_content,
+        "textContent": text_content,
+    }
+    if attachment_filename and attachment_bytes:
+        payload["attachment"] = [{
+            "name": attachment_filename,
+            "content": base64.b64encode(attachment_bytes).decode("ascii"),
+        }]
+    try:
+        resp = requests.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={
+                "api-key": api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json=payload,
+            timeout=15,
+        )
+        if 200 <= resp.status_code < 300:
+            return {"ok": True, "message": f"Correo enviado exitosamente vía Brevo a {to_email}"}
+        try:
+            err_json = resp.json()
+            err_msg = err_json.get("message") or err_json.get("code") or resp.text
+        except Exception:
+            err_msg = resp.text
+        return {"ok": False, "error": f"Brevo API ({resp.status_code}): {err_msg}"}
+    except Exception as e:
+        return {"ok": False, "error": f"Error de conexión con Brevo API: {str(e)}"}
+
+
+def _send_via_resend(
+    api_key: str,
+    sender_name: str,
+    sender_email: str,
+    to_email: str,
+    subject: str,
+    html_content: str,
+    text_content: str,
+    attachment_filename: Optional[str] = None,
+    attachment_bytes: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Envía correos por API HTTP de Resend (puerto 443, plan gratuito 3,000/mes)."""
+    payload: Dict[str, Any] = {
+        "from": formataddr((sender_name or "ACCESS", sender_email)),
+        "to": [to_email],
+        "subject": subject,
+        "html": html_content,
+        "text": text_content,
+    }
+    if attachment_filename and attachment_bytes:
+        payload["attachments"] = [{
+            "filename": attachment_filename,
+            "content": base64.b64encode(attachment_bytes).decode("ascii"),
+        }]
+    try:
+        resp = requests.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=15,
+        )
+        if 200 <= resp.status_code < 300:
+            return {"ok": True, "message": f"Correo enviado exitosamente vía Resend a {to_email}"}
+        try:
+            err_json = resp.json()
+            err_msg = err_json.get("message") or err_json.get("name") or resp.text
+        except Exception:
+            err_msg = resp.text
+        return {"ok": False, "error": f"Resend API ({resp.status_code}): {err_msg}"}
+    except Exception as e:
+        return {"ok": False, "error": f"Error de conexión con Resend API: {str(e)}"}
+
+
 def send_email_message(
     to_email: str,
     subject: str,
@@ -94,10 +189,11 @@ def send_email_message(
     config_override: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """
-    Envía un correo electrónico mediante el servidor SMTP configurado en la base de datos.
+    Envía un correo electrónico mediante el proveedor configurado (Brevo API, Resend API o SMTP).
     """
     cfg = config_override or db.get_email_config(mask_password=False)
 
+    provider = (cfg.get("email_provider") or "SMTP").strip().upper()
     host = (cfg.get("smtp_host") or "").strip()
     port = int(cfg.get("smtp_port") or 587)
     user = (cfg.get("smtp_user") or "").strip()
@@ -106,6 +202,39 @@ def send_email_message(
     sender_name = (cfg.get("remitente_nombre") or "notificaciones@access.com").strip()
     raw_sender_email = (cfg.get("remitente_email") or "").strip()
     sender_email = raw_sender_email if ("@" in raw_sender_email) else user
+    plain_fallback = text_content or "Por favor visualice este correo en un cliente compatible con HTML."
+
+    if not to_email or "@" not in to_email:
+        return {"ok": False, "error": "El correo destinatario no es válido."}
+
+    if provider in ("BREVO", "RESEND"):
+        if not password:
+            return {"ok": False, "error": f"Falta la API Key de {provider}."}
+        if "@" not in sender_email:
+            return {"ok": False, "error": "Debes indicar un correo remitente válido verificado."}
+        if provider == "BREVO":
+            return _send_via_brevo(
+                api_key=password,
+                sender_name=sender_name,
+                sender_email=sender_email,
+                to_email=to_email,
+                subject=subject,
+                html_content=html_content,
+                text_content=plain_fallback,
+                attachment_filename=attachment_filename,
+                attachment_bytes=attachment_bytes,
+            )
+        return _send_via_resend(
+            api_key=password,
+            sender_name=sender_name,
+            sender_email=sender_email,
+            to_email=to_email,
+            subject=subject,
+            html_content=html_content,
+            text_content=plain_fallback,
+            attachment_filename=attachment_filename,
+            attachment_bytes=attachment_bytes,
+        )
 
     if not host:
         return {"ok": False, "error": "No se ha configurado el servidor SMTP (Host)."}
@@ -113,8 +242,6 @@ def send_email_message(
         return {"ok": False, "error": "Faltan credenciales de correo (Usuario o Contraseña de aplicación)."}
     if "@" not in sender_email:
         return {"ok": False, "error": "El Usuario / Correo Remitente debe ser una dirección de correo válida con dominio (ej. correo@empresa.com)."}
-    if not to_email or "@" not in to_email:
-        return {"ok": False, "error": "El correo destinatario no es válido."}
 
     # Crear el mensaje MIME
     msg = MIMEMultipart("mixed")

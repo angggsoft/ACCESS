@@ -1739,6 +1739,7 @@ def init_db():
     cur.execute("""
         CREATE TABLE IF NOT EXISTS config_correo (
             id INTEGER PRIMARY KEY CHECK (id = 1),
+            email_provider TEXT DEFAULT 'SMTP',
             smtp_host TEXT DEFAULT 'smtp.gmail.com',
             smtp_port INTEGER DEFAULT 587,
             smtp_user TEXT DEFAULT '',
@@ -1750,6 +1751,7 @@ def init_db():
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
+    _ensure_column(conn, "config_correo", "email_provider", "TEXT DEFAULT 'SMTP'")
     cur.execute("""
         INSERT OR IGNORE INTO config_correo (
             id, smtp_host, smtp_port, smtp_user, smtp_password, smtp_security, remitente_nombre, remitente_email, destinatario_default
@@ -5041,6 +5043,7 @@ def get_dashboard_period_stats(
 
 def _empty_email_config() -> Dict[str, Any]:
     return {
+        "email_provider": "SMTP",
         "smtp_host": "smtp.gmail.com",
         "smtp_port": 587,
         "smtp_user": "",
@@ -5068,7 +5071,13 @@ def get_email_config(mask_password: bool = True, user_id: Optional[int] = None) 
         has_pwd = bool(pwd)
         smtp_u = row.get("smtp_user") or ""
         raw_rem = (row.get("remitente_email") or "").strip()
+        rem_email = raw_rem if ("@" in raw_rem) else smtp_u
+        provider = (row.get("email_provider") or "SMTP").strip().upper()
+        if provider not in ("SMTP", "BREVO", "RESEND"):
+            provider = "SMTP"
+        is_cfg = bool("@" in rem_email and has_pwd) if provider in ("BREVO", "RESEND") else bool(row.get("smtp_host") and smtp_u and has_pwd)
         return {
+            "email_provider": provider,
             "smtp_host": row.get("smtp_host") or "smtp.gmail.com",
             "smtp_port": int(row.get("smtp_port") or 587),
             "smtp_user": smtp_u,
@@ -5077,9 +5086,9 @@ def get_email_config(mask_password: bool = True, user_id: Optional[int] = None) 
             "has_password": has_pwd,
             "smtp_security": row.get("smtp_security") or "STARTTLS",
             "remitente_nombre": row.get("remitente_nombre") or "notificaciones@access.com",
-            "remitente_email": raw_rem if ("@" in raw_rem) else smtp_u,
+            "remitente_email": rem_email,
             "destinatario_default": row.get("destinatario_default") or "",
-            "is_configured": bool(row.get("smtp_host") and row.get("smtp_user") and has_pwd)
+            "is_configured": is_cfg
         }
 
     conn = get_conn()
@@ -5091,7 +5100,13 @@ def get_email_config(mask_password: bool = True, user_id: Optional[int] = None) 
     has_pwd = bool(pwd)
     smtp_u = row["smtp_user"] or ""
     raw_rem = (row["remitente_email"] or "").strip()
+    rem_email = raw_rem if ("@" in raw_rem) else smtp_u
+    provider = (dict(row).get("email_provider") or "SMTP").strip().upper()
+    if provider not in ("SMTP", "BREVO", "RESEND"):
+        provider = "SMTP"
+    is_cfg = bool("@" in rem_email and has_pwd) if provider in ("BREVO", "RESEND") else bool(row["smtp_host"] and smtp_u and has_pwd)
     return {
+        "email_provider": provider,
         "smtp_host": row["smtp_host"] or "smtp.gmail.com",
         "smtp_port": row["smtp_port"] or 587,
         "smtp_user": smtp_u,
@@ -5100,9 +5115,9 @@ def get_email_config(mask_password: bool = True, user_id: Optional[int] = None) 
         "has_password": has_pwd,
         "smtp_security": row["smtp_security"] or "STARTTLS",
         "remitente_nombre": row["remitente_nombre"] or "notificaciones@access.com",
-        "remitente_email": raw_rem if ("@" in raw_rem) else smtp_u,
+        "remitente_email": rem_email,
         "destinatario_default": row["destinatario_default"] or "",
-        "is_configured": bool(row["smtp_host"] and row["smtp_user"] and has_pwd)
+        "is_configured": is_cfg
     }
 
 
@@ -5112,6 +5127,9 @@ def update_email_config(data: Dict[str, Any], user_id: Optional[int] = None) -> 
     if (not new_pwd or new_pwd == "••••••••") and current and current.get("smtp_password"):
         new_pwd = current["smtp_password"]
 
+    email_provider = (data.get("email_provider") or current.get("email_provider") or "SMTP").strip().upper()
+    if email_provider not in ("SMTP", "BREVO", "RESEND"):
+        email_provider = "SMTP"
     smtp_host = (data.get("smtp_host") or "smtp.gmail.com").strip()
     smtp_port = int(data.get("smtp_port") or 587)
     smtp_user = (data.get("smtp_user") or "").strip()
@@ -5124,6 +5142,7 @@ def update_email_config(data: Dict[str, Any], user_id: Optional[int] = None) -> 
 
     if user_id is not None:
         cfg_obj = {
+            "email_provider": email_provider,
             "smtp_host": smtp_host,
             "smtp_port": smtp_port,
             "smtp_user": smtp_user,
@@ -5141,6 +5160,7 @@ def update_email_config(data: Dict[str, Any], user_id: Optional[int] = None) -> 
     cur = conn.cursor()
     cur.execute("""
         UPDATE config_correo SET
+            email_provider = ?,
             smtp_host = ?,
             smtp_port = ?,
             smtp_user = ?,
@@ -5151,7 +5171,7 @@ def update_email_config(data: Dict[str, Any], user_id: Optional[int] = None) -> 
             destinatario_default = ?,
             updated_at = ?
         WHERE id = 1
-    """, (smtp_host, smtp_port, smtp_user, new_pwd, smtp_security, remitente_nombre, remitente_email, destinatario_default, now_str))
+    """, (email_provider, smtp_host, smtp_port, smtp_user, new_pwd, smtp_security, remitente_nombre, remitente_email, destinatario_default, now_str))
     conn.commit()
     conn.close()
     return get_email_config(mask_password=True)

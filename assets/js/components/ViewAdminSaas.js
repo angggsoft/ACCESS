@@ -99,6 +99,7 @@ export default {
       { id: 'dashboard_summary', label: 'Resumen de Inicio por Periodo', desc: 'KPIs ejecutivos, sucursales y tráfico diario.', icon: 'ph-presentation-chart' }
     ];
     const systemEmailForm = ref({
+      email_provider: 'BREVO',
       smtp_host: 'smtp.gmail.com',
       smtp_port: 587,
       smtp_security: 'STARTTLS',
@@ -423,6 +424,7 @@ export default {
         systemEmailConfigured.value = Boolean(cfg.is_configured);
         adminNotificationEmail.value = data.admin_notification_email || '';
         systemEmailForm.value = {
+          email_provider: cfg.email_provider || 'SMTP',
           smtp_host: cfg.smtp_host || 'smtp.gmail.com',
           smtp_port: cfg.smtp_port || 587,
           smtp_security: cfg.smtp_security || 'STARTTLS',
@@ -1393,7 +1395,7 @@ export default {
             <div class="flex items-center gap-2.5">
               <span class="w-2 h-2 rounded-full" :class="systemEmailConfigured ? 'bg-emerald-500' : 'bg-rose-500'"></span>
               <span class="font-semibold text-charcoal-800">
-                {{ systemEmailConfigured ? 'Servicio SMTP del sistema activo' : 'Falta configurar servidor SMTP para envío automático' }}
+                {{ systemEmailConfigured ? 'Servicio de correo del sistema activo' : 'Falta configurar proveedor de correo para envío automático' }}
               </span>
             </div>
             <span v-if="adminNotificationEmail" class="text-[11px] text-charcoal-500 mono-code">
@@ -1401,7 +1403,56 @@ export default {
             </span>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <!-- Selector de Proveedor de Correo -->
+          <div>
+            <label class="block font-bold text-charcoal-800 mb-1.5">Método de Envío</label>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button
+                type="button"
+                @click="systemEmailForm.email_provider = 'BREVO'"
+                class="p-2.5 rounded-xl border text-left transition-all cursor-pointer"
+                :class="systemEmailForm.email_provider === 'BREVO' ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white hover:bg-charcoal-50 text-charcoal-800 border-charcoal-200'">
+                <div class="font-bold flex items-center justify-between">
+                  <span>Brevo API (HTTPS)</span>
+                  <span class="text-[9px] px-1.5 py-0.5 rounded-full font-semibold" :class="systemEmailForm.email_provider === 'BREVO' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-700'">Gratis</span>
+                </div>
+                <div class="text-[10px] mt-0.5" :class="systemEmailForm.email_provider === 'BREVO' ? 'text-charcoal-300' : 'text-charcoal-500'">300/día de por vida · Ideal Railway</div>
+              </button>
+              <button
+                type="button"
+                @click="systemEmailForm.email_provider = 'RESEND'"
+                class="p-2.5 rounded-xl border text-left transition-all cursor-pointer"
+                :class="systemEmailForm.email_provider === 'RESEND' ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white hover:bg-charcoal-50 text-charcoal-800 border-charcoal-200'">
+                <div class="font-bold flex items-center justify-between">
+                  <span>Resend API (HTTPS)</span>
+                  <span class="text-[9px] px-1.5 py-0.5 rounded-full font-semibold" :class="systemEmailForm.email_provider === 'RESEND' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-700'">Gratis</span>
+                </div>
+                <div class="text-[10px] mt-0.5" :class="systemEmailForm.email_provider === 'RESEND' ? 'text-charcoal-300' : 'text-charcoal-500'">3,000/mes de por vida · HTTPS 443</div>
+              </button>
+              <button
+                type="button"
+                @click="systemEmailForm.email_provider = 'SMTP'"
+                class="p-2.5 rounded-xl border text-left transition-all cursor-pointer"
+                :class="systemEmailForm.email_provider === 'SMTP' ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white hover:bg-charcoal-50 text-charcoal-800 border-charcoal-200'">
+                <div class="font-bold">SMTP Tradicional</div>
+                <div class="text-[10px] mt-0.5" :class="systemEmailForm.email_provider === 'SMTP' ? 'text-charcoal-300' : 'text-charcoal-500'">Local / Railway Pro (587/465)</div>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="systemEmailForm.email_provider === 'BREVO'" class="p-3 rounded-xl bg-charcoal-50 border border-charcoal-200 text-[11px] text-charcoal-600 leading-relaxed">
+            <b class="text-charcoal-900">Cómo usar Brevo gratis de por vida (sin tarjeta ni dominio propio):</b>
+            1) Crea tu cuenta gratis en <span class="mono-code font-semibold text-charcoal-800">brevo.com</span>.
+            2) En <i>SMTP &amp; API → API Keys</i> genera una clave y pégala abajo en <b>API Key</b>.
+            3) Usa tu mismo correo verificado en Brevo como <b>Correo Remitente</b>.
+          </div>
+
+          <div v-else-if="systemEmailForm.email_provider === 'RESEND'" class="p-3 rounded-xl bg-charcoal-50 border border-charcoal-200 text-[11px] text-charcoal-600 leading-relaxed">
+            <b class="text-charcoal-900">Cómo usar Resend gratis de por vida:</b>
+            Crea tu cuenta en <span class="mono-code font-semibold text-charcoal-800">resend.com</span>, genera una <b>API Key</b> y verifica tu dominio remitente.
+          </div>
+
+          <div v-if="systemEmailForm.email_provider === 'SMTP'" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label class="block font-bold text-charcoal-800 mb-1">Servidor SMTP (Host)</label>
               <input v-model="systemEmailForm.smtp_host" type="text" placeholder="smtp.gmail.com"
@@ -1424,18 +1475,23 @@ export default {
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block font-bold text-charcoal-800 mb-1">Usuario / Correo Remitente</label>
-              <input v-model="systemEmailForm.smtp_user" type="email" placeholder="correo@empresa.com"
+              <label class="block font-bold text-charcoal-800 mb-1">
+                {{ systemEmailForm.email_provider === 'SMTP' ? 'Usuario / Correo Remitente' : 'Correo Remitente Verificado' }}
+              </label>
+              <input v-model="systemEmailForm.smtp_user" type="email" placeholder="angggggjfm@gmail.com"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
             <div>
               <div class="flex items-center justify-between mb-1">
-                <label class="font-bold text-charcoal-800">Contraseña de Aplicación</label>
+                <label class="font-bold text-charcoal-800">
+                  {{ systemEmailForm.email_provider === 'SMTP' ? 'Contraseña de Aplicación' : 'API Key (' + systemEmailForm.email_provider + ')' }}
+                </label>
                 <button type="button" @click="showSmtpPassword = !showSmtpPassword" class="text-[10px] text-charcoal-500 hover:text-charcoal-900 font-semibold cursor-pointer">
                   {{ showSmtpPassword ? 'Ocultar' : 'Mostrar' }}
                 </button>
               </div>
-              <input v-model="systemEmailForm.smtp_password" :type="showSmtpPassword ? 'text' : 'password'" placeholder="Contraseña SMTP o App Password"
+              <input v-model="systemEmailForm.smtp_password" :type="showSmtpPassword ? 'text' : 'password'"
+                :placeholder="systemEmailForm.email_provider === 'SMTP' ? 'Contraseña SMTP o App Password' : 'Pega aquí tu API Key'"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
           </div>
