@@ -291,12 +291,12 @@ export default {
 
 
       <!-- TABS NAVEGACIÓN -->
-      <div class="flex items-center gap-2 border-b border-charcoal-200 pb-2 overflow-x-auto scrollbar-none">
+      <div class="flex items-center gap-2 border-b border-charcoal-200 pb-2 overflow-x-auto no-scrollbar [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
 
         <button
           type="button"
           @click="activeTab = 'cuenta'"
-          class="px-4 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 shrink-0"
+          class="min-h-[40px] px-4 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0"
           :class="activeTab === 'cuenta' ? 'bg-[#18181B] text-white' : 'text-charcoal-600 hover:bg-charcoal-100 hover:text-charcoal-900'">
           <i class="ph ph-user-circle-gear text-base"></i>
           <span>Mi Cuenta y Suscripción</span>
@@ -305,7 +305,7 @@ export default {
         <button
           type="button"
           @click="activeTab = 'asistencia'"
-          class="px-4 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 shrink-0"
+          class="min-h-[40px] px-4 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0"
           :class="activeTab === 'asistencia' ? 'bg-[#18181B] text-white' : 'text-charcoal-600 hover:bg-charcoal-100 hover:text-charcoal-900'">
           <i class="ph ph-shield-check text-base"></i>
           <span>Asistencia y Anti-Rebote</span>
@@ -314,7 +314,7 @@ export default {
         <button
           type="button"
           @click="activeTab = 'correo'"
-          class="px-4 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 shrink-0"
+          class="min-h-[40px] px-4 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0"
           :class="activeTab === 'correo' ? 'bg-[#18181B] text-white' : 'text-charcoal-600 hover:bg-charcoal-100 hover:text-charcoal-900'">
           <i class="ph ph-envelope-simple text-base"></i>
           <span>Correo y Notificaciones (SMTP)</span>
@@ -323,7 +323,7 @@ export default {
         <button
           type="button"
           @click="activeTab = 'ayuda'"
-          class="px-4 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 shrink-0"
+          class="min-h-[40px] px-4 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0"
           :class="activeTab === 'ayuda' ? 'bg-[#18181B] text-white' : 'text-charcoal-600 hover:bg-charcoal-100 hover:text-charcoal-900'">
           <i class="ph ph-question text-base"></i>
           <span>Ayuda y Guías</span>
@@ -407,11 +407,11 @@ export default {
         </div>
 
         <!-- Formulario Datos de Mi Cuenta -->
-        <div class="bg-white rounded-3xl p-6 border border-charcoal-200 shadow-sm space-y-5">
+        <div class="bg-white rounded-3xl p-4 sm:p-6 border border-charcoal-200 shadow-sm space-y-5">
           <div class="flex items-center gap-4">
-            <div>
+            <div class="min-w-0">
               <h3 class="text-base text-charcoal-700">Hola, <b class="font-bold text-charcoal-900">{{ form.operator_name || 'Mi Cuenta' }}</b></h3>
-              <p class="text-xs text-charcoal-500">{{ form.operator_role || 'Recursos Humanos' }} • @{{ form.username }}</p>
+              <p class="text-xs text-charcoal-500 break-words">{{ form.operator_role || 'Recursos Humanos' }} • @{{ form.username }}</p>
             </div>
           </div>
 
@@ -419,37 +419,37 @@ export default {
             <div>
               <label class="block text-xs font-bold text-charcoal-800 mb-1">Nombre Completo</label>
               <input v-model="form.operator_name" type="text"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
             <div>
               <label class="block text-xs font-bold text-charcoal-800 mb-1">Correo Electrónico (Login)</label>
               <input v-model="form.operator_email" type="email"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
             <div>
               <label class="block text-xs font-bold text-charcoal-800 mb-1">Nombre de Usuario (Username)</label>
               <input v-model="form.username" type="text"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
             <div>
               <label class="block text-xs font-bold text-charcoal-800 mb-1">Puesto / Cargo</label>
               <input v-model="form.operator_role" type="text"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
             <div>
               <label class="block text-xs font-bold text-charcoal-800 mb-1">Turno / Horario</label>
               <input v-model="form.operator_shift" type="text"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
             <div>
               <label class="block text-xs font-bold text-charcoal-800 mb-1">Nueva Contraseña (Opcional)</label>
               <input v-model="form.new_password" type="password" placeholder="Dejar vacío para mantener la actual"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
           </div>
 
@@ -458,7 +458,7 @@ export default {
               type="button"
               :disabled="isSaving"
               @click="saveSettings(false)"
-              class="px-6 py-2.5 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50">
+              class="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-6 py-2.5 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50">
               <i class="ph ph-floppy-disk text-base" :class="{ 'animate-spin': isSaving }"></i>
               <span>{{ isSaving ? 'Guardando...' : 'Guardar Cambios de Mi Cuenta' }}</span>
             </button>
@@ -470,9 +470,9 @@ export default {
       <!-- ================= TAB 1: ASISTENCIA Y ANTI-REBOTE ================= -->
       <div v-if="activeTab === 'asistencia'" class="space-y-6">
         
-        <div class="bg-white rounded-3xl p-6 border border-charcoal-200 shadow-sm space-y-5">
-          <div class="flex items-start justify-between gap-4">
-            <div>
+        <div class="bg-white rounded-3xl p-4 sm:p-6 border border-charcoal-200 shadow-sm space-y-5">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
+            <div class="min-w-0">
               <div class="flex items-center gap-2">
                 <span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-funnel text-lg text-charcoal-400"></i></span>
                 <h3 class="text-sm font-semibold text-charcoal-900">Filtro Inteligente Anti-Rebote (Debounce)</h3>
@@ -482,7 +482,7 @@ export default {
               </p>
             </div>
             
-            <div class="text-right shrink-0">
+            <div class="text-left sm:text-right shrink-0 p-3 sm:p-0 rounded-2xl sm:rounded-none bg-offwhite sm:bg-transparent border sm:border-0 border-charcoal-200/70">
               <span class="text-xs text-charcoal-400 block">Ventana actual:</span>
               <span class="text-xl font-bold mono-code text-charcoal-900">{{ form.debounce_seconds }} seg</span>
               <span class="text-[11px] text-charcoal-400 block">({{ Math.round(form.debounce_seconds / 60) }} minutos)</span>
@@ -492,54 +492,56 @@ export default {
           <!-- SELECTOR DE PRESETS RÁPIDOS -->
           <div class="space-y-2">
             <label class="block text-xs font-bold text-charcoal-700">Seleccionar ventana de protección recomendada:</label>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
               
               <button
                 type="button"
                 @click="setDebouncePreset(60)"
-                class="p-4 rounded-2xl border text-left transition-all cursor-pointer"
+                class="min-h-[88px] p-3 sm:p-4 rounded-2xl border text-left transition-all cursor-pointer min-w-0"
                 :class="form.debounce_seconds === 60 ? 'border-charcoal-900 bg-charcoal-900 text-white' : 'border-charcoal-200 bg-offwhite hover:bg-white text-charcoal-800'">
                 <div class="text-xs font-bold">1 Minuto</div>
                 <div class="text-[11px] mono-code" :class="form.debounce_seconds === 60 ? 'text-charcoal-300' : 'text-charcoal-500'">60 segundos</div>
-                <span class="text-[10px] mt-2 block" :class="form.debounce_seconds === 60 ? 'text-charcoal-300' : 'text-charcoal-400'">Rápido / Flujo alto</span>
+                <span class="text-[10px] mt-1.5 sm:mt-2 block leading-snug" :class="form.debounce_seconds === 60 ? 'text-charcoal-300' : 'text-charcoal-400'">Rápido / Flujo alto</span>
               </button>
 
               <button
                 type="button"
                 @click="setDebouncePreset(120)"
-                class="p-4 rounded-2xl border text-left transition-all cursor-pointer"
+                class="min-h-[88px] p-3 sm:p-4 rounded-2xl border text-left transition-all cursor-pointer min-w-0"
                 :class="form.debounce_seconds === 120 ? 'border-charcoal-900 bg-charcoal-900 text-white' : 'border-charcoal-200 bg-offwhite hover:bg-white text-charcoal-800'">
                 <div class="text-xs font-bold">2 Minutos</div>
                 <div class="text-[11px] mono-code" :class="form.debounce_seconds === 120 ? 'text-charcoal-300' : 'text-charcoal-500'">120 segundos</div>
-                <span class="text-[10px] mt-2 block" :class="form.debounce_seconds === 120 ? 'text-charcoal-300' : 'text-charcoal-400'">Moderado</span>
+                <span class="text-[10px] mt-1.5 sm:mt-2 block leading-snug" :class="form.debounce_seconds === 120 ? 'text-charcoal-300' : 'text-charcoal-400'">Moderado</span>
               </button>
 
               <button
                 type="button"
                 @click="setDebouncePreset(180)"
-                class="p-4 rounded-2xl border text-left transition-all cursor-pointer relative overflow-hidden"
+                class="min-h-[88px] p-3 sm:p-4 rounded-2xl border text-left transition-all cursor-pointer relative overflow-hidden min-w-0"
                 :class="form.debounce_seconds === 180 ? 'border-[#18181B] bg-[#18181B] text-white' : 'border-charcoal-200 bg-white hover:bg-charcoal-50 text-charcoal-800'">
-                <span class="absolute top-2 right-2 text-[9px] font-semibold uppercase tracking-wider text-charcoal-400">Recomendado</span>
-                <div class="text-xs font-bold">3 Minutos</div>
+                <div class="flex items-center justify-between gap-1">
+                  <div class="text-xs font-bold">3 Minutos</div>
+                  <span class="text-[9px] font-semibold uppercase tracking-wider shrink-0" :class="form.debounce_seconds === 180 ? 'text-emerald-300' : 'text-charcoal-400'">Ideal</span>
+                </div>
                 <div class="text-[11px] mono-code" :class="form.debounce_seconds === 180 ? 'text-charcoal-300' : 'text-charcoal-500'">180 segundos</div>
-                <span class="text-[10px] mt-2 block" :class="form.debounce_seconds === 180 ? 'text-charcoal-300' : 'text-charcoal-500'">Estándar para nómina</span>
+                <span class="text-[10px] mt-1.5 sm:mt-2 block leading-snug" :class="form.debounce_seconds === 180 ? 'text-charcoal-300' : 'text-charcoal-500'">Estándar para nómina</span>
               </button>
 
               <button
                 type="button"
                 @click="setDebouncePreset(300)"
-                class="p-4 rounded-2xl border text-left transition-all cursor-pointer"
+                class="min-h-[88px] p-3 sm:p-4 rounded-2xl border text-left transition-all cursor-pointer min-w-0"
                 :class="form.debounce_seconds === 300 ? 'border-charcoal-900 bg-charcoal-900 text-white' : 'border-charcoal-200 bg-offwhite hover:bg-white text-charcoal-800'">
                 <div class="text-xs font-bold">5 Minutos</div>
                 <div class="text-[11px] mono-code" :class="form.debounce_seconds === 300 ? 'text-charcoal-300' : 'text-charcoal-500'">300 segundos</div>
-                <span class="text-[10px] mt-2 block" :class="form.debounce_seconds === 300 ? 'text-charcoal-300' : 'text-charcoal-400'">Estricto / Turnos fijos</span>
+                <span class="text-[10px] mt-1.5 sm:mt-2 block leading-snug" :class="form.debounce_seconds === 300 ? 'text-charcoal-300' : 'text-charcoal-400'">Estricto / Turnos fijos</span>
               </button>
 
             </div>
           </div>
 
           <!-- INPUT PERSONALIZADO -->
-          <div class="pt-2 flex items-center gap-3">
+          <div class="pt-2 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
             <span class="text-xs text-charcoal-600 font-medium">O define un valor personalizado (en segundos):</span>
             <div class="flex items-center gap-2">
               <input
@@ -548,7 +550,7 @@ export default {
                 min="10"
                 max="3600"
                 step="10"
-                class="w-28 px-3 py-1.5 rounded-xl border border-charcoal-200 text-xs mono-code font-bold text-center focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-28 min-h-[44px] sm:min-h-0 px-3 py-1.5 rounded-xl border border-charcoal-200 text-xs mono-code font-bold text-center focus:outline-none focus:ring-2 focus:ring-charcoal-900">
               <span class="text-xs text-charcoal-400">segundos</span>
             </div>
           </div>
@@ -578,13 +580,13 @@ export default {
         </div>
 
         <!-- TOLERANCIA Y PREFERENCIAS GENERALES -->
-        <div class="bg-white rounded-3xl p-6 border border-charcoal-200 shadow-sm space-y-5">
+        <div class="bg-white rounded-3xl p-4 sm:p-6 border border-charcoal-200 shadow-sm space-y-5">
           <div class="flex items-center gap-3"><span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-clock-countdown text-lg text-charcoal-400"></i></span><h3 class="text-sm font-semibold text-charcoal-900">Tolerancia de Asistencia y Notificaciones</h3></div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-5 sm:gap-6">
             <div>
               <label class="block text-xs font-bold text-charcoal-800 mb-1.5">Tolerancia de Entrada General (Minutos)</label>
-              <select v-model.number="form.tolerancia_minutos" class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+              <select v-model.number="form.tolerancia_minutos" class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
                 <option :value="0">0 minutos (Sin tolerancia / Estricto)</option>
                 <option :value="5">5 minutos de cortesía</option>
                 <option :value="10">10 minutos (Recomendado estándar)</option>
@@ -594,23 +596,65 @@ export default {
               <p class="text-[11px] text-charcoal-400 mt-1">Margen antes de marcar la checada con incidencia de retardo.</p>
             </div>
 
-            <div class="space-y-3">
+            <div class="space-y-2">
               <label class="block text-xs font-bold text-charcoal-800">Preferencias de Interfaz en Vivo</label>
-              
-              <label class="flex items-center gap-3 cursor-pointer">
-                <input v-model="form.sound_alerts" type="checkbox" class="w-4 h-4 rounded text-charcoal-900 focus:ring-charcoal-900">
-                <span class="text-xs text-charcoal-700">Avisos flotantes (Toast) al recibir nueva checada</span>
-              </label>
 
-              <label class="flex items-center gap-3 cursor-pointer">
-                <input v-model="form.auto_scroll" type="checkbox" class="w-4 h-4 rounded text-charcoal-900 focus:ring-charcoal-900">
-                <span class="text-xs text-charcoal-700">Destacar con animación verde cada checada entrante</span>
-              </label>
+              <div
+                @click="form.sound_alerts = !form.sound_alerts"
+                class="min-h-[44px] px-3.5 py-2.5 rounded-2xl border transition-all cursor-pointer select-none flex items-center justify-between gap-4"
+                :class="form.sound_alerts ? 'border-charcoal-300 bg-charcoal-50/70' : 'border-charcoal-200 bg-white hover:bg-charcoal-50/50'">
+                <span class="text-xs font-medium text-charcoal-700 leading-snug">Avisos flotantes (Toast) al recibir nueva checada</span>
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="form.sound_alerts"
+                  aria-label="Avisos flotantes (Toast) al recibir nueva checada"
+                  @click.stop="form.sound_alerts = !form.sound_alerts"
+                  class="w-11 h-6 rounded-full transition-colors duration-200 relative cursor-pointer shrink-0 flex items-center focus:outline-none focus:ring-2 focus:ring-charcoal-900/15"
+                  :class="form.sound_alerts ? 'bg-[#18181B]' : 'bg-charcoal-200'">
+                  <span
+                    class="block w-4 h-4 rounded-full bg-white shadow-xs transition-transform duration-200"
+                    :class="form.sound_alerts ? 'translate-x-[24px]' : 'translate-x-[4px]'"></span>
+                </button>
+              </div>
 
-              <label class="flex items-center gap-3 cursor-pointer">
-                <input v-model="form.notify_unnamed_employees" type="checkbox" class="w-4 h-4 rounded text-charcoal-900 focus:ring-charcoal-900">
-                <span class="text-xs text-charcoal-700">Recordatorio en Isla Dinámica cuando cheque un empleado sin nombre asignado (solo ID)</span>
-              </label>
+              <div
+                @click="form.auto_scroll = !form.auto_scroll"
+                class="min-h-[44px] px-3.5 py-2.5 rounded-2xl border transition-all cursor-pointer select-none flex items-center justify-between gap-4"
+                :class="form.auto_scroll ? 'border-charcoal-300 bg-charcoal-50/70' : 'border-charcoal-200 bg-white hover:bg-charcoal-50/50'">
+                <span class="text-xs font-medium text-charcoal-700 leading-snug">Destacar con animación verde cada checada entrante</span>
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="form.auto_scroll"
+                  aria-label="Destacar con animación verde cada checada entrante"
+                  @click.stop="form.auto_scroll = !form.auto_scroll"
+                  class="w-11 h-6 rounded-full transition-colors duration-200 relative cursor-pointer shrink-0 flex items-center focus:outline-none focus:ring-2 focus:ring-charcoal-900/15"
+                  :class="form.auto_scroll ? 'bg-[#18181B]' : 'bg-charcoal-200'">
+                  <span
+                    class="block w-4 h-4 rounded-full bg-white shadow-xs transition-transform duration-200"
+                    :class="form.auto_scroll ? 'translate-x-[24px]' : 'translate-x-[4px]'"></span>
+                </button>
+              </div>
+
+              <div
+                @click="form.notify_unnamed_employees = !form.notify_unnamed_employees"
+                class="min-h-[44px] px-3.5 py-2.5 rounded-2xl border transition-all cursor-pointer select-none flex items-center justify-between gap-4"
+                :class="form.notify_unnamed_employees ? 'border-charcoal-300 bg-charcoal-50/70' : 'border-charcoal-200 bg-white hover:bg-charcoal-50/50'">
+                <span class="text-xs font-medium text-charcoal-700 leading-snug">Recordatorio en Isla Dinámica cuando cheque un empleado sin nombre asignado (solo ID)</span>
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="form.notify_unnamed_employees"
+                  aria-label="Recordatorio en Isla Dinámica cuando cheque un empleado sin nombre asignado (solo ID)"
+                  @click.stop="form.notify_unnamed_employees = !form.notify_unnamed_employees"
+                  class="w-11 h-6 rounded-full transition-colors duration-200 relative cursor-pointer shrink-0 flex items-center focus:outline-none focus:ring-2 focus:ring-charcoal-900/15"
+                  :class="form.notify_unnamed_employees ? 'bg-[#18181B]' : 'bg-charcoal-200'">
+                  <span
+                    class="block w-4 h-4 rounded-full bg-white shadow-xs transition-transform duration-200"
+                    :class="form.notify_unnamed_employees ? 'translate-x-[24px]' : 'translate-x-[4px]'"></span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -620,7 +664,7 @@ export default {
               type="button"
               :disabled="isSaving"
               @click="saveSettings(false)"
-              class="px-6 py-2.5 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50">
+              class="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-6 py-2.5 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50">
               <i class="ph ph-floppy-disk text-base" :class="{ 'animate-spin': isSaving }"></i>
               <span>{{ isSaving ? 'Guardando...' : 'Guardar Parámetros de Asistencia' }}</span>
             </button>
@@ -632,9 +676,9 @@ export default {
       <!-- ================= TAB 3: CORREO Y NOTIFICACIONES (SMTP) ================= -->
       <div v-if="activeTab === 'correo'" class="space-y-6">
         
-        <div class="bg-white rounded-3xl p-6 border border-charcoal-200 shadow-sm space-y-6">
-          <div class="flex items-start justify-between gap-4">
-            <div>
+        <div class="bg-white rounded-3xl p-4 sm:p-6 border border-charcoal-200 shadow-sm space-y-5 sm:space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
+            <div class="min-w-0">
               <div class="flex items-center gap-2">
                 <span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-envelope-simple text-lg text-charcoal-400"></i></span>
                 <h3 class="text-sm font-semibold text-charcoal-900">Servidor de Correo para Pre-Nómina y Reportes (SMTP)</h3>
@@ -644,7 +688,7 @@ export default {
               </p>
             </div>
             
-            <span class="text-[11px] font-semibold flex items-center gap-1.5"
+            <span class="text-[11px] font-semibold flex items-center gap-1.5 shrink-0"
               :class="isSmtpConfigured ? 'text-charcoal-900' : 'text-charcoal-400'">
               <span class="w-1.5 h-1.5 rounded-full" :class="isSmtpConfigured ? 'bg-emerald-500' : 'bg-charcoal-300'"></span>
               {{ isSmtpConfigured ? 'SMTP Conectado' : 'Pendiente' }}
@@ -654,18 +698,18 @@ export default {
           <!-- PRESETS RÁPIDOS GMAIL Y OUTLOOK -->
           <div class="p-3.5 rounded-2xl bg-offwhite border border-charcoal-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <span class="text-charcoal-600 font-medium">Plantillas de configuración rápida:</span>
-            <div class="flex items-center gap-2">
+            <div class="grid grid-cols-1 sm:flex sm:items-center gap-2">
               <button
                 type="button"
                 @click="applySmtpPreset('gmail')"
-                class="px-3 py-1.5 rounded-xl bg-white border border-charcoal-200 hover:bg-charcoal-50 font-bold text-charcoal-800 transition-colors cursor-pointer flex items-center gap-1.5">
+                class="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl bg-white border border-charcoal-200 hover:bg-charcoal-50 font-bold text-charcoal-800 transition-colors cursor-pointer flex items-center justify-center gap-1.5">
                 <i class="ph ph-google-logo"></i>
                 <span>Gmail (smtp.gmail.com)</span>
               </button>
               <button
                 type="button"
                 @click="applySmtpPreset('outlook')"
-                class="px-3 py-1.5 rounded-xl bg-white border border-charcoal-200 hover:bg-charcoal-50 font-bold text-charcoal-800 transition-colors cursor-pointer flex items-center gap-1.5">
+                class="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-xl bg-white border border-charcoal-200 hover:bg-charcoal-50 font-bold text-charcoal-800 transition-colors cursor-pointer flex items-center justify-center gap-1.5">
                 <i class="ph ph-microsoft-outlook-logo"></i>
                 <span>Outlook / Office 365</span>
               </button>
@@ -677,18 +721,18 @@ export default {
             <div class="sm:col-span-2">
               <label class="block font-bold text-charcoal-800 mb-1">Servidor SMTP (Host)</label>
               <input v-model="smtpForm.smtp_host" type="text" placeholder="smtp.gmail.com"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
             <div>
               <label class="block font-bold text-charcoal-800 mb-1">Puerto</label>
               <input v-model.number="smtpForm.smtp_port" type="number" placeholder="587"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
             <div>
               <label class="block font-bold text-charcoal-800 mb-1">Seguridad</label>
-              <select v-model="smtpForm.smtp_security" class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+              <select v-model="smtpForm.smtp_security" class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
                 <option value="STARTTLS">STARTTLS (Puerto 587 - Estándar)</option>
                 <option value="SSL/TLS">SSL / TLS (Puerto 465)</option>
                 <option value="NONE">Sin cifrado</option>
@@ -698,37 +742,37 @@ export default {
             <div class="sm:col-span-2">
               <label class="block font-bold text-charcoal-800 mb-1">Usuario / Correo Remitente</label>
               <input v-model="smtpForm.smtp_user" type="email" placeholder="asistencia@empresa.com"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
             <div class="sm:col-span-2">
               <label class="block font-bold text-charcoal-800 mb-1">Contraseña de Aplicación</label>
               <input v-model="smtpForm.smtp_password" type="password" placeholder="Clave de 16 caracteres de Google o contraseña SMTP"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 focus:outline-none focus:ring-2 focus:ring-charcoal-900">
               <p class="text-[10px] text-charcoal-400 mt-1">Para Gmail usa una 'Contraseña de Aplicación' generada en tu cuenta de Google.</p>
             </div>
 
             <div>
               <label class="block font-bold text-charcoal-800 mb-1">Destinatario por Defecto</label>
               <input v-model="smtpForm.destinatario_default" type="email" placeholder="rh@empresa.com"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-charcoal-200 mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
           </div>
 
           <!-- MENSAJE DE FEEDBACK -->
           <div v-if="smtpFeedback.message" class="p-3 rounded-2xl text-xs font-medium flex items-center gap-2"
             :class="smtpFeedback.type === 'success' ? 'bg-charcoal-50 text-charcoal-800 border border-charcoal-200' : 'bg-rose-50 text-rose-800 border border-rose-200'">
-            <i :class="['ph', smtpFeedback.type === 'success' ? 'ph-check-circle text-charcoal-400' : 'ph-x-circle text-rose-600', 'text-base']"></i>
+            <i :class="['ph', smtpFeedback.type === 'success' ? 'ph-check-circle text-charcoal-400' : 'ph-x-circle text-rose-600', 'text-base shrink-0']"></i>
             <span>{{ smtpFeedback.message }}</span>
           </div>
 
           <!-- BOTONERA ACCIÓN -->
-          <div class="pt-4 border-t border-charcoal-100 flex items-center justify-between">
+          <div class="pt-4 border-t border-charcoal-100 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
             <button
               type="button"
               :disabled="isTestingSmtp"
               @click="testSmtp"
-              class="px-4 py-2.5 rounded-2xl bg-offwhite hover:bg-white border border-charcoal-200 text-charcoal-800 text-xs font-bold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50">
+              class="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-2xl bg-offwhite hover:bg-white border border-charcoal-200 text-charcoal-800 text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50">
               <i class="ph ph-paper-plane-tilt text-base" :class="{ 'animate-pulse': isTestingSmtp }"></i>
               <span>{{ isTestingSmtp ? 'Enviando prueba...' : 'Enviar Correo de Prueba' }}</span>
             </button>
@@ -737,7 +781,7 @@ export default {
               type="button"
               :disabled="isSavingSmtp"
               @click="saveSmtp"
-              class="px-6 py-2.5 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50">
+              class="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-6 py-2.5 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50">
               <i class="ph ph-floppy-disk text-base" :class="{ 'animate-spin': isSavingSmtp }"></i>
               <span>{{ isSavingSmtp ? 'Guardando...' : 'Guardar Servidor SMTP' }}</span>
             </button>
@@ -751,7 +795,7 @@ export default {
       <div v-if="activeTab === 'ayuda'" class="space-y-6">
         
         <!-- ACORDEÓN PREGUNTAS FRECUENTES -->
-        <div class="bg-white rounded-3xl p-6 border border-charcoal-200 shadow-sm space-y-3">
+        <div class="bg-white rounded-3xl p-4 sm:p-6 border border-charcoal-200 shadow-sm space-y-3">
           <h3 class="text-sm font-semibold text-charcoal-900 mb-2 flex items-center gap-3"><span class="w-5 flex items-center justify-center shrink-0"><i class="ph ph-question text-lg text-charcoal-400"></i></span><span>Preguntas Frecuentes y Buenas Prácticas</span></h3>
 
           <div
@@ -761,11 +805,11 @@ export default {
             <button
               type="button"
               @click="toggleFaq(i)"
-              class="w-full px-4 py-3.5 text-left text-xs font-bold text-charcoal-900 flex items-center justify-between gap-3 bg-offwhite hover:bg-charcoal-100/60 cursor-pointer transition-colors">
+              class="w-full min-h-[48px] px-4 py-3.5 text-left text-xs font-bold text-charcoal-900 flex items-center justify-between gap-3 bg-offwhite hover:bg-charcoal-100/60 cursor-pointer transition-colors">
               <span>{{ f.q }}</span>
-              <i :class="['ph text-sm text-charcoal-400 transition-transform duration-200', openFaq === i ? 'ph-caret-up rotate-180' : 'ph-caret-down']"></i>
+              <i :class="['ph text-sm text-charcoal-400 transition-transform duration-200 shrink-0', openFaq === i ? 'ph-caret-up rotate-180' : 'ph-caret-down']"></i>
             </button>
-            <div v-show="openFaq === i" class="px-4 py-3 bg-white text-xs text-charcoal-600 leading-relaxed border-t border-charcoal-100 animate-in fade-in">
+            <div v-show="openFaq === i" class="px-4 py-3.5 bg-white text-xs text-charcoal-600 leading-relaxed border-t border-charcoal-100 animate-in fade-in">
               {{ f.a }}
             </div>
           </div>

@@ -13,11 +13,13 @@ import re
 import secrets
 import struct
 import time
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 import config
 
 DB_FILE = Path(__file__).parent.parent / "access.db"
+MEXICO_TZ = ZoneInfo("America/Mexico_City")
 
 SUB_EVENT_LABELS = {
     75: ("ROSTRO", "Reconocimiento facial exitoso"),
@@ -4065,7 +4067,7 @@ def get_clock_by_serial(serial: str) -> Optional[Dict[str, Any]]:
 
 def touch_clock_heartbeat(clock_id: int, increment_events: int = 0):
     """Actualiza el estado del reloj a ONLINE cuando recibe un evento Push o Heartbeat desde el reloj físico."""
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = datetime.datetime.now(MEXICO_TZ).strftime("%Y-%m-%d %H:%M:%S")
     conn = get_conn()
     if increment_events > 0:
         conn.execute("""
@@ -4540,7 +4542,7 @@ def record_checkin(
         new_id = cur.lastrowid
 
         if update_clock_stats:
-            now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_str = datetime.datetime.now(MEXICO_TZ).strftime("%Y-%m-%d %H:%M:%S")
             cur.execute("""
                 UPDATE relojes
                 SET estado = 'ONLINE', ultima_sincronizacion = ?, total_eventos = COALESCE(total_eventos, 0) + 1
@@ -4619,7 +4621,7 @@ def record_checkins_batch(events: List[Dict[str, Any]], clock: Dict[str, Any]) -
             if res.get("inserted"):
                 inserted += 1
 
-        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now_str = datetime.datetime.now(MEXICO_TZ).strftime("%Y-%m-%d %H:%M:%S")
         cur.execute("""
             UPDATE relojes
             SET estado = 'ONLINE', ultima_sincronizacion = ?, total_eventos = COALESCE(total_eventos, 0) + ?

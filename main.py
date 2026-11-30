@@ -11,6 +11,7 @@ import secrets
 import asyncio
 import datetime
 import xml.etree.ElementTree as ET
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Dict, Any, Optional
 from contextlib import asynccontextmanager
@@ -43,6 +44,31 @@ ZK_VERIFY_TO_SUB_EVENT = {
     0: 9,    # PIN / Password
     3: 9     # PIN / Password
 }
+
+MEXICO_TZ = ZoneInfo("America/Mexico_City")
+
+
+def normalize_zkteco_timestamp(ts_raw: str) -> str:
+    """Interpreta timestamps locales ZKTeco en America/Mexico_City y retorna ISO-8601 con offset."""
+    clean = (ts_raw or "").strip()
+    if not clean:
+        return datetime.datetime.now(MEXICO_TZ).isoformat(timespec="seconds")
+    try:
+        normalized = clean.replace("Z", "+00:00")
+        dt = datetime.datetime.fromisoformat(normalized)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=MEXICO_TZ)
+        else:
+            dt = dt.astimezone(MEXICO_TZ)
+        return dt.isoformat(timespec="seconds")
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S"):
+            try:
+                dt = datetime.datetime.strptime(clean[:19], fmt).replace(tzinfo=MEXICO_TZ)
+                return dt.isoformat(timespec="seconds")
+            except ValueError:
+                continue
+        return datetime.datetime.now(MEXICO_TZ).isoformat(timespec="seconds")
 
 
 def safe_int(val) -> int:
@@ -1134,11 +1160,34 @@ async def receive_hikvision_webhook(request: Request, webhook_token: Optional[st
 @app.get("/iclock/cdata", response_class=PlainTextResponse)
 async def zkteco_adms_handshake(request: Request):
     """Handshake inicial y heartbeat GET /iclock/cdata?SN=...&options=all"""
-    sn = (request.query_params.get("SN") or "").strip()
+    params = dict(request.query_params)
+    sn = (params.get("SN") or "").strip()
+    options = (params.get("options") or "").strip().lower()
+    print(f"[ZKTECO HANDSHAKE] params={params}")
+
     if sn:
         clock = db.get_clock_by_serial(sn)
         if clock:
             db.touch_clock_heartbeat(clock["id"])
+
+    if options == "all" and sn:
+        pushver = (params.get("pushver") or "").strip()
+        tz_value = "-360" if pushver.startswith("3.") else "-6"
+        body = "\n".join([
+            f"GET OPTION FROM: {sn}",
+            "Stamp=0",
+            "OpStamp=0",
+            "ErrorDelay=30",
+            "Delay=10",
+            "TransTimes=00:00;14:05",
+            "TransInterval=1",
+            "TransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tFPImag\tFACE\tUserPic",
+            f"TimeZone={tz_value}",
+            "Realtime=1",
+            "Encrypt=0",
+        ]) + "\n"
+        return PlainTextResponse(body)
+
     return PlainTextResponse("OK")
 
 
@@ -1168,13 +1217,7 @@ async def zkteco_adms_receive_data(request: Request):
             continue
 
         emp_no = parts[0]
-        ts_raw = parts[1]
-        if "T" in ts_raw:
-            dt_iso = ts_raw if ("-" in ts_raw[10:] or "+" in ts_raw[10:] or ts_raw.endswith("Z")) else f"{ts_raw}-06:00"
-        elif " " in ts_raw:
-            dt_iso = f"{ts_raw.replace(' ', 'T', 1)}-06:00"
-        else:
-            dt_iso = ts_raw or datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S-06:00")
+        dt_iso = normalize_zkteco_timestamp(parts[1])
 
         verify_code = safe_int(parts[3]) if len(parts) > 3 and parts[3] != "" else 1
         sub_type = ZK_VERIFY_TO_SUB_EVENT.get(verify_code, 38)

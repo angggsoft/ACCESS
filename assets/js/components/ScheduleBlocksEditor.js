@@ -3,6 +3,7 @@
 // 100% componentes propios con slider de tiempo y diseño compacto sin scroll interno
 
 import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { useViewport } from '../composables/useViewport.js';
 
 const WEEK_DAYS = [
   { num: 1, label: 'Lunes', short: 'Lun' },
@@ -46,10 +47,31 @@ export default {
   },
   emits: ['update:modelValue'],
   setup(props, { emit }) {
+    const { isMobile } = useViewport();
     const editorRootRef = ref(null);
+    const mobileTimeSheetRef = ref(null);
     const quickStart = ref('08:00');
     const quickEnd = ref('17:00');
     const activeTimePickerKey = ref(null);
+
+    const activePickerMeta = computed(() => {
+      const key = activeTimePickerKey.value;
+      if (!key) return null;
+      if (key === 'quickStart') return { key, title: 'Hora de Entrada (Rápido)', value: quickStart.value };
+      if (key === 'quickEnd') return { key, title: 'Hora de Salida (Rápido)', value: quickEnd.value };
+      if (key.startsWith('b-')) {
+        const [, dayStr, idxStr, field] = key.split('-');
+        const dayObj = WEEK_DAYS.find(d => d.num === Number(dayStr));
+        const dayLabel = dayObj ? dayObj.label : `Día ${dayStr}`;
+        const kindLabel = field === 'hora_entrada' ? 'Entrada' : 'Salida';
+        return {
+          key,
+          title: `${dayLabel} · ${kindLabel} B${Number(idxStr) + 1}`,
+          value: getCurrentValueForKey(key)
+        };
+      }
+      return { key, title: 'Seleccionar Hora', value: getCurrentValueForKey(key) };
+    });
 
     const blocksByDay = computed(() => {
       const map = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] };
@@ -168,6 +190,9 @@ export default {
 
     function handleOutsideClick(e) {
       if (!activeTimePickerKey.value) return;
+      if (mobileTimeSheetRef.value && mobileTimeSheetRef.value.contains(e.target)) {
+        return;
+      }
       if (editorRootRef.value && !editorRootRef.value.contains(e.target)) {
         activeTimePickerKey.value = null;
         return;
@@ -341,11 +366,14 @@ export default {
     });
 
     return {
+      isMobile,
       editorRootRef,
+      mobileTimeSheetRef,
       WEEK_DAYS,
       quickStart,
       quickEnd,
       activeTimePickerKey,
+      activePickerMeta,
       blocksByDay,
       toggleTimePicker,
       getMinutesForKey,
@@ -381,7 +409,7 @@ export default {
             <button
               type="button"
               @click="toggleTimePicker('quickStart', $event)"
-              class="h-8 px-2.5 rounded-xl border text-xs mono-code font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+              class="min-h-[44px] sm:min-h-0 h-11 sm:h-8 px-3 sm:px-2.5 rounded-xl border text-xs mono-code font-bold flex items-center gap-1.5 transition-all cursor-pointer"
               :class="activeTimePickerKey === 'quickStart'
                 ? 'bg-charcoal-900 text-white border-charcoal-900'
                 : 'bg-white hover:bg-charcoal-50 text-charcoal-900 border-charcoal-200'">
@@ -391,9 +419,9 @@ export default {
             </button>
 
             <div
-              v-if="activeTimePickerKey === 'quickStart'"
+              v-if="activeTimePickerKey === 'quickStart' && !isMobile"
               @click.stop
-              class="absolute left-0 top-10 w-72 bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-3.5 z-50 space-y-3">
+              class="absolute left-0 top-10 w-72 max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-3.5 z-50 space-y-3">
               <div class="flex items-center justify-between pb-1.5 border-b border-charcoal-100">
                 <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400">Hora de Entrada</span>
                 <span class="mono-code text-sm font-black text-charcoal-900">{{ quickStart }}</span>
@@ -438,7 +466,7 @@ export default {
             <button
               type="button"
               @click="toggleTimePicker('quickEnd', $event)"
-              class="h-8 px-2.5 rounded-xl border text-xs mono-code font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+              class="min-h-[44px] sm:min-h-0 h-11 sm:h-8 px-3 sm:px-2.5 rounded-xl border text-xs mono-code font-bold flex items-center gap-1.5 transition-all cursor-pointer"
               :class="activeTimePickerKey === 'quickEnd'
                 ? 'bg-charcoal-900 text-white border-charcoal-900'
                 : 'bg-white hover:bg-charcoal-50 text-charcoal-900 border-charcoal-200'">
@@ -448,9 +476,9 @@ export default {
             </button>
 
             <div
-              v-if="activeTimePickerKey === 'quickEnd'"
+              v-if="activeTimePickerKey === 'quickEnd' && !isMobile"
               @click.stop
-              class="absolute left-0 top-10 w-72 bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-3.5 z-50 space-y-3">
+              class="absolute left-0 top-10 w-72 max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-3.5 z-50 space-y-3">
               <div class="flex items-center justify-between pb-1.5 border-b border-charcoal-100">
                 <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400">Hora de Salida</span>
                 <span class="mono-code text-sm font-black text-charcoal-900">{{ quickEnd }}</span>
@@ -491,13 +519,13 @@ export default {
           <button
             type="button"
             @click="applyQuickToRange(5)"
-            class="h-8 px-3 rounded-xl bg-[#18181B] hover:bg-black text-white text-[11px] font-bold cursor-pointer transition-colors">
+            class="min-h-[44px] sm:min-h-0 h-11 sm:h-8 px-3 rounded-xl bg-[#18181B] hover:bg-black text-white text-[11px] font-bold cursor-pointer transition-colors">
             Aplicar Lun–Vie
           </button>
           <button
             type="button"
             @click="applyQuickToRange(6)"
-            class="h-8 px-3 rounded-xl bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-800 text-[11px] font-bold cursor-pointer transition-colors">
+            class="min-h-[44px] sm:min-h-0 h-11 sm:h-8 px-3 rounded-xl bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-800 text-[11px] font-bold cursor-pointer transition-colors">
             Aplicar Lun–Sáb
           </button>
         </div>
@@ -506,7 +534,7 @@ export default {
           type="button"
           :disabled="!(blocksByDay[1] && blocksByDay[1].length)"
           @click="copyMondayToWeekdays"
-          class="h-8 px-3 rounded-xl bg-white hover:bg-charcoal-100 disabled:opacity-40 border border-charcoal-200 text-charcoal-800 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors">
+          class="min-h-[44px] sm:min-h-0 h-11 sm:h-8 px-3 rounded-xl bg-white hover:bg-charcoal-100 disabled:opacity-40 border border-charcoal-200 text-charcoal-800 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors">
           <i class="ph ph-copy text-xs"></i>
           <span>Copiar Lunes a Lun–Vie</span>
         </button>
@@ -546,7 +574,7 @@ export default {
               <button
                 type="button"
                 @click="toggleDay(day.num)"
-                class="h-7 px-2.5 rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-bold cursor-pointer transition-colors">
+                class="min-h-[44px] sm:min-h-0 h-10 sm:h-7 px-3 sm:px-2.5 rounded-xl sm:rounded-lg bg-white hover:bg-charcoal-100 border border-charcoal-200 text-charcoal-700 text-[11px] font-bold cursor-pointer transition-colors">
                 + Activar {{ day.short }}
               </button>
             </div>
@@ -554,7 +582,7 @@ export default {
             <div
               v-for="(blk, idx) in blocksByDay[day.num]"
               :key="idx"
-              class="flex items-center gap-1.5 px-2 py-1 rounded-xl bg-offwhite border border-charcoal-200/80">
+              class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 px-2 py-1.5 sm:py-1 rounded-xl bg-offwhite border border-charcoal-200/80">
               <span class="px-1.5 py-0.5 rounded-md bg-[#18181B] text-white text-[10px] mono-code font-bold">
                 B{{ idx + 1 }}
               </span>
@@ -564,7 +592,7 @@ export default {
                 <button
                   type="button"
                   @click="toggleTimePicker('b-' + day.num + '-' + idx + '-hora_entrada', $event)"
-                  class="h-7 px-2 rounded-lg border text-xs mono-code font-bold flex items-center gap-1 transition-all cursor-pointer"
+                  class="min-h-[44px] sm:min-h-0 h-10 sm:h-7 px-2.5 sm:px-2 rounded-lg border text-xs mono-code font-bold flex items-center gap-1 transition-all cursor-pointer"
                   :class="activeTimePickerKey === ('b-' + day.num + '-' + idx + '-hora_entrada')
                     ? 'bg-charcoal-900 text-white border-charcoal-900'
                     : 'bg-white hover:bg-charcoal-50 text-charcoal-900 border-charcoal-200'">
@@ -572,11 +600,11 @@ export default {
                   <span>{{ blk.hora_entrada }}</span>
                 </button>
 
-                <!-- Popover Slider Entrada -->
+                <!-- Popover Slider Entrada (Desktop / Tablet) -->
                 <div
-                  v-if="activeTimePickerKey === ('b-' + day.num + '-' + idx + '-hora_entrada')"
+                  v-if="activeTimePickerKey === ('b-' + day.num + '-' + idx + '-hora_entrada') && !isMobile"
                   @click.stop
-                  class="absolute left-0 w-72 bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-3.5 z-50 space-y-3"
+                  class="absolute left-0 w-72 max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-3.5 z-50 space-y-3"
                   :class="day.num >= 5 ? 'bottom-full mb-1.5' : 'top-9'">
                   <div class="flex items-center justify-between pb-1.5 border-b border-charcoal-100">
                     <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400">{{ day.short }} · Entrada B{{ idx + 1 }}</span>
@@ -622,7 +650,7 @@ export default {
                 <button
                   type="button"
                   @click="toggleTimePicker('b-' + day.num + '-' + idx + '-hora_salida', $event)"
-                  class="h-7 px-2 rounded-lg border text-xs mono-code font-bold flex items-center gap-1 transition-all cursor-pointer"
+                  class="min-h-[44px] sm:min-h-0 h-10 sm:h-7 px-2.5 sm:px-2 rounded-lg border text-xs mono-code font-bold flex items-center gap-1 transition-all cursor-pointer"
                   :class="activeTimePickerKey === ('b-' + day.num + '-' + idx + '-hora_salida')
                     ? 'bg-charcoal-900 text-white border-charcoal-900'
                     : 'bg-white hover:bg-charcoal-50 text-charcoal-900 border-charcoal-200'">
@@ -630,11 +658,11 @@ export default {
                   <span>{{ blk.hora_salida }}</span>
                 </button>
 
-                <!-- Popover Slider Salida -->
+                <!-- Popover Slider Salida (Desktop / Tablet) -->
                 <div
-                  v-if="activeTimePickerKey === ('b-' + day.num + '-' + idx + '-hora_salida')"
+                  v-if="activeTimePickerKey === ('b-' + day.num + '-' + idx + '-hora_salida') && !isMobile"
                   @click.stop
-                  class="absolute left-0 sm:left-auto sm:right-0 w-72 bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-3.5 z-50 space-y-3"
+                  class="absolute left-0 sm:left-auto sm:right-0 w-72 max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-3.5 z-50 space-y-3"
                   :class="day.num >= 5 ? 'bottom-full mb-1.5' : 'top-9'">
                   <div class="flex items-center justify-between pb-1.5 border-b border-charcoal-100">
                     <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400">{{ day.short }} · Salida B{{ idx + 1 }}</span>
@@ -681,8 +709,8 @@ export default {
                 type="button"
                 @click="removeBlock(day.num, idx)"
                 title="Quitar bloque"
-                class="w-6 h-6 rounded-lg text-charcoal-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer transition-colors">
-                <i class="ph ph-trash text-xs"></i>
+                class="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 w-10 h-10 sm:w-6 sm:h-6 rounded-lg text-charcoal-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer transition-colors">
+                <i class="ph ph-trash text-sm sm:text-xs"></i>
               </button>
             </div>
 
@@ -690,7 +718,7 @@ export default {
               v-if="blocksByDay[day.num].length > 0"
               type="button"
               @click="addBlock(day.num)"
-              class="h-7 px-2.5 rounded-lg bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ml-auto">
+              class="min-h-[44px] sm:min-h-0 h-10 sm:h-7 px-3 sm:px-2.5 rounded-xl sm:rounded-lg bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ml-auto">
               <i class="ph ph-plus text-[10px]"></i>
               <span>+ Bloque</span>
             </button>
@@ -720,6 +748,63 @@ export default {
           {{ summaryStats.isMixed ? 'Horario Mixto / Parcial' : 'Horario Fijo' }}
         </span>
       </div>
+
+      <!-- Mobile (< 768px): Bottom Sheet táctil para selector de hora -->
+      <Teleport to="body">
+        <div
+          v-if="isMobile && activePickerMeta"
+          class="fixed inset-0 z-[80] bg-transparent flex items-end justify-center p-3 modal-backdrop-anim"
+          @click.self="activeTimePickerKey = null">
+          <div
+            ref="mobileTimeSheetRef"
+            @click.stop
+            class="w-full max-w-sm bg-white rounded-3xl border border-charcoal-200 shadow-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-4 modal-card-anim">
+            <div class="flex items-center justify-between pb-2 border-b border-charcoal-100">
+              <span class="text-xs font-bold text-charcoal-900">{{ activePickerMeta.title }}</span>
+              <span class="mono-code text-base font-black text-charcoal-900">{{ activePickerMeta.value }}</span>
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex items-center justify-between text-[11px] font-bold text-charcoal-500">
+                <span>Hora ({{ String(getHourForKey(activePickerMeta.key)).padStart(2, '0') }} h)</span>
+                <span class="mono-code">00h – 23h</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="23"
+                step="1"
+                :value="getHourForKey(activePickerMeta.key)"
+                @input="onHourSliderInput(activePickerMeta.key, $event.target.value)"
+                :style="sliderTrackStyle(getHourForKey(activePickerMeta.key), 0, 23)"
+                class="w-full h-3 rounded-full appearance-none cursor-pointer accent-[#18181B]" />
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex items-center justify-between text-[11px] font-bold text-charcoal-500">
+                <span>Minutos (:{{ String(getMinutePartForKey(activePickerMeta.key)).padStart(2, '0') }})</span>
+                <span class="mono-code">:00 – :55</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="55"
+                step="5"
+                :value="getMinutePartForKey(activePickerMeta.key)"
+                @input="onMinuteSliderInput(activePickerMeta.key, $event.target.value)"
+                :style="sliderTrackStyle(getMinutePartForKey(activePickerMeta.key), 0, 55)"
+                class="w-full h-3 rounded-full appearance-none cursor-pointer accent-[#18181B]" />
+            </div>
+
+            <button
+              type="button"
+              @click="activeTimePickerKey = null"
+              class="w-full min-h-[44px] py-2.5 rounded-full bg-[#18181B] hover:bg-black text-white text-xs font-bold cursor-pointer">
+              Listo
+            </button>
+          </div>
+        </div>
+      </Teleport>
     </div>
   `
 };

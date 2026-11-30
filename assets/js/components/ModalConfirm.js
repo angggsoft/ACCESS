@@ -89,7 +89,7 @@ export default {
   template: `
     <div
       v-if="state.isOpen"
-      class="fixed inset-0 z-[70] flex items-center justify-center p-8 modal-backdrop-anim"
+      class="fixed inset-0 z-[70] flex items-center justify-center p-4 sm:p-8 bg-transparent modal-backdrop-anim"
       @click.self="closeDialog(false)">
 
       <div
@@ -97,7 +97,7 @@ export default {
         aria-modal="true"
         class="bg-white rounded-3xl shadow-2xl border border-charcoal-200/90 w-full max-w-md overflow-hidden flex flex-col modal-card-anim">
 
-        <div class="px-10 pt-10 pb-8 flex flex-col items-center text-center">
+        <div class="px-6 pt-8 pb-6 sm:px-10 sm:pt-10 sm:pb-8 flex flex-col items-center text-center">
           <i
             class="ph-fill text-5xl mb-5"
             :class="[VARIANTS[state.variant].icon, VARIANTS[state.variant].iconColor]"></i>
@@ -106,18 +106,18 @@ export default {
           <p v-if="state.detail" class="text-xs text-charcoal-400 mt-3 leading-relaxed mono-code">{{ state.detail }}</p>
         </div>
 
-        <div class="px-10 pb-8 flex items-center justify-center gap-3">
+        <div class="px-6 pb-6 sm:px-10 sm:pb-8 flex items-center justify-center gap-3 flex-wrap">
           <button
             v-if="state.mode === 'confirm'"
             type="button"
             @click="closeDialog(false)"
-            class="px-6 py-2.5 rounded-full border border-charcoal-300 text-charcoal-700 hover:bg-charcoal-50 text-sm font-semibold transition-all cursor-pointer">
+            class="min-h-[44px] sm:min-h-0 flex-1 sm:flex-none px-6 py-2.5 rounded-full border border-charcoal-300 text-charcoal-700 hover:bg-charcoal-50 text-sm font-semibold transition-all cursor-pointer">
             {{ state.cancelLabel }}
           </button>
           <button
             type="button"
             @click="closeDialog(true)"
-            class="px-7 py-2.5 rounded-full text-sm font-bold transition-all shadow-sm cursor-pointer"
+            class="min-h-[44px] sm:min-h-0 flex-1 sm:flex-none px-7 py-2.5 rounded-full text-sm font-bold transition-all shadow-sm cursor-pointer"
             :class="VARIANTS[state.variant].btn">
             {{ state.confirmLabel }}
           </button>

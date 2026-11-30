@@ -2,8 +2,10 @@
 // Soporta Multi-Empresa, Multi-Sucursal, Clave Dinámica 5 min (TOTP), Protocolo One-Way Push y Rol ADMIN_SAAS
 
 import { createApp, ref, computed, nextTick, onMounted, onUnmounted } from 'vue';
+import { useViewport } from './composables/useViewport.js';
 import AppHeader from './components/AppHeader.js';
 import AppSidebar, { MODULES_NAV, ADMIN_MODULES_NAV } from './components/AppSidebar.js';
+import AppBottomNav from './components/shell/AppBottomNav.js';
 import ViewInicio from './components/ViewInicio.js';
 import ViewMonitor from './components/ViewMonitor.js';
 import ViewRelojes from './components/ViewRelojes.js';
@@ -19,6 +21,7 @@ const App = {
   components: {
     AppHeader,
     AppSidebar,
+    AppBottomNav,
     ViewInicio,
     ViewMonitor,
     ViewRelojes,
@@ -31,8 +34,10 @@ const App = {
     ModalConfig
   },
   setup() {
+    const { isMobile, isCompact } = useViewport();
     const activeModule = ref('inicio');
     const isSidebarCollapsed = ref(false);
+    const isMobileDrawerOpen = ref(false);
     const isSyncing = ref(false);
 
     // Modales Globales y Sección Activa del Módulo Empresa
@@ -69,6 +74,15 @@ const App = {
       if (isAdminSaas.value) return true;
       return Boolean(currentUser.value?.subscription?.is_active);
     });
+    const showBottomNav = computed(() => isMobile.value && !isAdminSaas.value && isSubscriptionActive.value);
+
+    function handleToggleSidebar() {
+      if (isCompact.value) {
+        isMobileDrawerOpen.value = !isMobileDrawerOpen.value;
+      } else {
+        isSidebarCollapsed.value = !isSidebarCollapsed.value;
+      }
+    }
 
     // Estado Multi-Empresa y Multi-Sucursal
     const companies = ref([]);
@@ -413,6 +427,7 @@ const App = {
     }
 
     function navigateTo(moduleId) {
+      isMobileDrawerOpen.value = false;
       if (isAdminSaas.value) {
         activeModule.value = 'admin_saas';
         return;
@@ -540,8 +555,13 @@ const App = {
     });
 
     return {
+      isMobile,
+      isCompact,
+      showBottomNav,
       activeModule,
       isSidebarCollapsed,
+      isMobileDrawerOpen,
+      handleToggleSidebar,
       isSyncing,
       islandActivity,
       isConfigModalOpen,
@@ -593,7 +613,7 @@ const App = {
     };
   },
   template: `
-    <div class="h-screen w-screen flex flex-col bg-[#E9ECF1] overflow-hidden select-none">
+    <div class="h-[100dvh] w-full flex flex-col bg-[#E9ECF1] overflow-hidden">
       
       <!-- Top Header with Dynamic Island -->
       <AppHeader
@@ -613,7 +633,7 @@ const App = {
         :is-syncing="isSyncing"
         :branch-ip="primaryClock.ip"
         :is-sidebar-collapsed="isSidebarCollapsed"
-        @toggle-sidebar="isSidebarCollapsed = !isSidebarCollapsed"
+        @toggle-sidebar="handleToggleSidebar"
         @open-config="openConfigModal"
         @open-companies="openCompaniesModal"
         @select-company="selectCompanyScope"
@@ -623,21 +643,28 @@ const App = {
       />
 
       <!-- Main Workspace Layout -->
-      <div class="flex-1 flex overflow-hidden relative">
+      <div class="flex-1 flex overflow-hidden relative min-h-0">
         
-        <!-- Left Collapsible Sidebar -->
+        <!-- Left Collapsible Sidebar (Desktop) / Off-Canvas Drawer (Mobile & Tablet) -->
         <AppSidebar
           :active-module="activeModule"
           :is-collapsed="isSidebarCollapsed"
+          :is-mobile-drawer-open="isMobileDrawerOpen"
           :is-admin-saas="isAdminSaas"
           :company-name="activeCompany.nombre"
           :branch-name="activeBranch.nombre"
+          @close-drawer="isMobileDrawerOpen = false"
           @select-module="navigateTo"
           @quick-action="handleQuickAction"
         />
 
         <!-- Active Module Viewport -->
-        <main class="flex-1 h-full overflow-y-auto p-6 md:p-8 bg-[#E9ECF1] relative flex flex-col">
+        <main
+          class="flex-1 h-full overflow-y-auto overflow-x-hidden p-3 sm:p-5 lg:p-8 bg-[#E9ECF1] relative"
+          :class="[
+            isCompact ? 'block' : 'flex flex-col',
+            showBottomNav ? 'pb-24 md:pb-6' : ''
+          ]">
 
           <!-- 1. ROL ADMINISTRADOR SAAS: GESTIÓN EXCLUSIVA DE USUARIOS Y SUSCRIPCIONES -->
           <ViewAdminSaas
@@ -651,7 +678,7 @@ const App = {
           <!-- 2. ROL CLIENTE RH CON SUSCRIPCIÓN VENCIDA O SUSPENDIDA (BLOQUEO DE SEGURIDAD) -->
           <div
             v-else-if="!isSubscriptionActive"
-            class="flex-1 flex items-center justify-center p-4">
+            class="min-h-full flex-1 flex items-center justify-center p-4">
             <div class="max-w-lg w-full bg-white rounded-3xl p-8 border border-charcoal-200 shadow-lg text-center space-y-5">
               <div class="w-16 h-16 rounded-3xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center text-3xl mx-auto">
                 <i class="ph ph-lock-key"></i>
@@ -803,7 +830,8 @@ const App = {
         <!-- Floating Real-Time Notification Toast -->
         <div
           v-if="toast.visible"
-          class="fixed bottom-6 right-6 z-50 w-[22rem] max-w-[calc(100vw-3rem)] bg-white text-charcoal-900 rounded-2xl pl-4 pr-3 py-3.5 shadow-md border border-charcoal-200 flex items-start gap-3 modal-card-anim">
+          class="fixed z-50 bg-white text-charcoal-900 rounded-2xl pl-4 pr-3 py-3.5 shadow-md border border-charcoal-200 flex items-start gap-3 modal-card-anim"
+          :class="isMobile ? 'left-3 right-3 bottom-20 w-auto' : 'bottom-6 right-6 w-[22rem] max-w-[calc(100vw-3rem)]'">
           <span class="w-5 flex items-center justify-center shrink-0 mt-0.5">
             <i
               :class="['ph text-lg', toast.type === 'rebote' ? 'ph-warning-circle text-rose-600' : (toast.type === 'info' ? 'ph-check-circle text-charcoal-400' : 'ph-fingerprint text-charcoal-400')]"></i>
@@ -825,6 +853,14 @@ const App = {
 
       </div>
 
+
+      <!-- Bottom Navigation Bar (Solo teléfonos < 768px y CLIENTE_RH activo) -->
+      <AppBottomNav
+        v-if="showBottomNav"
+        :active-module="activeModule"
+        @select-module="navigateTo"
+        @open-drawer="isMobileDrawerOpen = true"
+      />
 
       <!-- System Configuration Modal -->
       <ModalConfig

@@ -2,6 +2,7 @@
 // Selector desplegable unificado con el estilo de los selectores del AppHeader (botón 2xl, panel flotante, opción activa #18181B y check esmeralda)
 
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import { useViewport } from '../composables/useViewport.js';
 
 let nextSelectId = 1;
 
@@ -23,9 +24,11 @@ export default {
   },
   emits: ['update:modelValue', 'change'],
   setup(props, { emit }) {
+    const { isMobile } = useViewport();
     const instanceId = nextSelectId++;
     const isOpen = ref(false);
     const rootRef = ref(null);
+    const mobileSheetRef = ref(null);
     const searchInputRef = ref(null);
     const optionQuery = ref('');
 
@@ -75,7 +78,9 @@ export default {
     }
 
     function handleClickOutside(e) {
-      if (rootRef.value && !rootRef.value.contains(e.target)) {
+      const inRoot = rootRef.value && rootRef.value.contains(e.target);
+      const inSheet = mobileSheetRef.value && mobileSheetRef.value.contains(e.target);
+      if (!inRoot && !inSheet) {
         isOpen.value = false;
       }
     }
@@ -112,8 +117,10 @@ export default {
     });
 
     return {
+      isMobile,
       isOpen,
       rootRef,
+      mobileSheetRef,
       searchInputRef,
       optionQuery,
       selectedOption,
@@ -132,7 +139,7 @@ export default {
         :aria-label="ariaLabel || placeholder"
         class="rounded-2xl border text-xs flex items-center justify-between gap-2 transition-all cursor-pointer shadow-xs hover:shadow-sm"
         :class="[
-          compact ? 'h-9 px-3' : 'h-10 px-3.5',
+          isMobile ? 'min-h-[44px] px-3.5' : (compact ? 'h-9 px-3' : 'h-10 px-3.5'),
           block ? 'w-full' : '',
           isOpen
             ? 'bg-charcoal-100 border-charcoal-300 text-charcoal-900 shadow-inner'
@@ -150,9 +157,10 @@ export default {
           :class="{ 'rotate-180': isOpen }"></i>
       </button>
 
+      <!-- Desktop / Tablet: menú anclado con clamping al viewport -->
       <div
-        v-if="isOpen"
-        class="absolute top-full mt-2 bg-white rounded-2xl shadow-xl border border-charcoal-200 p-1.5 z-50 animate-in fade-in zoom-in-95 duration-150"
+        v-if="isOpen && !isMobile"
+        class="absolute top-full mt-2 bg-white rounded-2xl shadow-xl border border-charcoal-200 p-1.5 z-50 max-w-[calc(100vw-1.5rem)] animate-in fade-in zoom-in-95 duration-150"
         :class="[align === 'right' ? 'right-0' : 'left-0', menuWidth]">
 
         <div v-if="searchable" class="p-1 pb-1.5 border-b border-charcoal-100 mb-1">
@@ -201,6 +209,75 @@ export default {
           </div>
         </div>
       </div>
+
+      <!-- Mobile (< 768px): Bottom Sheet limpio sin desbordamiento -->
+      <Teleport to="body">
+        <div
+          v-if="isOpen && isMobile"
+          class="fixed inset-0 z-[75] bg-transparent flex items-end justify-center p-3 modal-backdrop-anim"
+          @click.self="isOpen = false">
+          <div
+            ref="mobileSheetRef"
+            @click.stop
+            class="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-charcoal-200 overflow-hidden flex flex-col max-h-[78dvh] modal-card-anim">
+            <div class="px-4 py-3 border-b border-charcoal-100 flex items-center justify-between gap-2 shrink-0">
+              <span class="text-xs font-bold text-charcoal-900 truncate">{{ ariaLabel || placeholder }}</span>
+              <button
+                type="button"
+                @click="isOpen = false"
+                aria-label="Cerrar selector"
+                class="w-11 h-11 rounded-full flex items-center justify-center text-charcoal-500 hover:bg-charcoal-100 cursor-pointer shrink-0">
+                <i class="ph ph-x text-base"></i>
+              </button>
+            </div>
+
+            <div v-if="searchable" class="p-3 pb-2 border-b border-charcoal-100 shrink-0">
+              <div class="relative">
+                <i class="ph ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-charcoal-400 text-sm"></i>
+                <input
+                  ref="searchInputRef"
+                  v-model="optionQuery"
+                  type="text"
+                  :placeholder="searchPlaceholder"
+                  class="w-full h-11 pl-9 pr-3 rounded-2xl border border-charcoal-200 bg-offwhite text-xs text-charcoal-900 focus:outline-none focus:ring-2 focus:ring-charcoal-900"
+                />
+              </div>
+            </div>
+
+            <div class="p-2 space-y-1 overflow-y-auto flex-1 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+              <button
+                v-for="opt in filteredOptions"
+                :key="'m-' + String(opt.value)"
+                type="button"
+                @click="selectOption(opt)"
+                class="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl text-left flex items-center gap-3 transition-all cursor-pointer"
+                :class="isSelected(opt.value) ? 'bg-[#18181B] text-white' : 'hover:bg-charcoal-50 text-charcoal-800'">
+                <i
+                  v-if="opt.icon || icon"
+                  :class="[
+                    'ph text-base shrink-0',
+                    opt.icon || icon,
+                    isSelected(opt.value) ? 'text-white' : 'text-charcoal-500'
+                  ]"></i>
+                <div class="min-w-0 flex-1">
+                  <p class="text-xs font-bold leading-tight truncate">{{ opt.label }}</p>
+                  <p
+                    v-if="opt.subtitle"
+                    class="text-[11px] mt-0.5 truncate font-medium"
+                    :class="isSelected(opt.value) ? 'text-charcoal-300' : 'text-charcoal-400'">
+                    {{ opt.subtitle }}
+                  </p>
+                </div>
+                <i v-if="isSelected(opt.value)" class="ph ph-check text-xs text-emerald-400 shrink-0"></i>
+              </button>
+
+              <div v-if="!filteredOptions.length" class="py-6 px-3 text-center text-xs text-charcoal-400">
+                Sin coincidencias
+              </div>
+            </div>
+          </div>
+        </div>
+      </Teleport>
     </div>
   `
 };

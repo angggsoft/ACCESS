@@ -1,14 +1,21 @@
-// Component: ViewReportes
-// Módulo Integral de Reportes de Asistencia, Pre-Nómina, Auditoría de Relojes y Envío por Correo (SMTP)
+// Component: ViewReportes (Controlador)
+// Mantiene lógica de negocio, filtros, exportaciones CSV/CONTPAQi, API calls, 5 modales compartidos
+// y expose({ exportCurrentReportCsv, openSendEmailModal, openContpaqiModal, isConfigModalOpen }).
+// Renderiza ViewReportesDesktop (>= 1180px) o ViewReportesMobile (< 1180px) según useViewport().
 
 import { ref, computed, watch, onMounted } from 'vue';
 import ModalBase from './ModalBase.js';
-import HeaderSelect from './HeaderSelect.js';
-import HeaderDatePicker from './HeaderDatePicker.js';
+import { useViewport } from '../composables/useViewport.js';
+import ViewReportesDesktop from './views/reportes/ViewReportesDesktop.js';
+import ViewReportesMobile from './views/reportes/ViewReportesMobile.js';
 
 export default {
   name: 'ViewReportes',
-  components: { ModalBase, HeaderSelect, HeaderDatePicker },
+  components: {
+    ModalBase,
+    ViewReportesDesktop,
+    ViewReportesMobile
+  },
   props: {
     records: { type: Array, default: () => [] },
     employees: { type: Array, default: () => [] },
@@ -22,8 +29,8 @@ export default {
     sucursalId: { type: [Number, String, null], default: null }
   },
   emits: ['toast'],
-  setup(props, { emit }) {
-    // Tipo de reporte activo
+  setup(props, { emit, expose }) {
+    const { isDesktop } = useViewport();
     const activeReportType = ref('empleados'); // 'empleados' | 'bitacora' | 'relojes' | 'areas'
 
     const reportTypes = [
@@ -33,7 +40,6 @@ export default {
       { id: 'areas', label: 'Consolidado por Áreas', icon: 'ph-buildings', desc: 'Cobertura de plantilla, asistencia y turnos por departamento.' }
     ];
 
-    // Filtros de búsqueda
     const datePreset = ref('mes'); // 'hoy' | 'ayer' | 'semana' | 'quincena' | 'mes' | 'todos' | 'custom'
     const customStartDate = ref('');
     const customEndDate = ref('');
@@ -180,7 +186,6 @@ export default {
       }))
     );
 
-    // Estado del dataset cargado desde backend
     const reportData = ref({
       title: 'Pre-Nómina y Asistencia por Colaborador',
       summary: {},
@@ -189,7 +194,6 @@ export default {
     });
     const isLoading = ref(false);
 
-    // Estado del Modal de Envío por Correo
     const isEmailModalOpen = ref(false);
     const emailSending = ref(false);
     const emailForm = ref({
@@ -204,7 +208,6 @@ export default {
       destinatario_default: ''
     });
 
-    // Estado del Modal de Configuración SMTP directa
     const isConfigModalOpen = ref(false);
     const smtpForm = ref({
       smtp_host: 'smtp.gmail.com',
@@ -221,7 +224,6 @@ export default {
     const isTestingSmtp = ref(false);
     const smtpFeedback = ref({ type: '', message: '' });
 
-    // Estado del Modal CONTPAQi Nóminas (.txt ancho fijo)
     const isContpaqiModalOpen = ref(false);
     const isExportingContpaqi = ref(false);
     const contpaqiForm = ref({
@@ -285,7 +287,6 @@ export default {
       }
     }
 
-    // Calcular fechas según preset
     function updateDatePreset(preset) {
       datePreset.value = preset;
       const today = new Date();
@@ -345,7 +346,6 @@ export default {
       fetchReport();
     }
 
-    // Consulta del reporte al backend con filtros
     async function fetchReport() {
       isLoading.value = true;
       try {
@@ -373,7 +373,6 @@ export default {
       }
     }
 
-    // Cargar configuración de correo
     async function loadEmailConfig() {
       try {
         const res = await fetch('/api/email/config');
@@ -425,7 +424,6 @@ export default {
       return sortDir.value === 'asc' ? 'ph-caret-up text-charcoal-900' : 'ph-caret-down text-charcoal-900';
     }
 
-    // Filtrar y ordenar tabla en cliente
     const filteredRows = computed(() => {
       const base = reportData.value.data || [];
       const q = searchQuery.value.trim().toLowerCase();
@@ -453,7 +451,6 @@ export default {
       return filtered;
     });
 
-    // Guardar ajustes SMTP desde modal
     async function saveSmtpSettings() {
       isSavingSmtp.value = true;
       smtpFeedback.value = { type: '', message: '' };
@@ -478,7 +475,6 @@ export default {
       }
     }
 
-    // Probar envío SMTP
     async function testSmtpSettings() {
       isTestingSmtp.value = true;
       smtpFeedback.value = { type: '', message: '' };
@@ -505,7 +501,6 @@ export default {
       }
     }
 
-    // Abrir modal de envío por correo
     function openSendEmailModal() {
       const today = new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: 'numeric' });
       emailForm.value.subject = `ACCESS — ${reportData.value.title || 'Reporte de Asistencia'} (${today})`;
@@ -515,7 +510,6 @@ export default {
       isEmailModalOpen.value = true;
     }
 
-    // Ejecutar envío por correo
     async function sendReportEmail() {
       if (!emailForm.value.to_email || !emailForm.value.to_email.includes('@')) {
         emit('toast', 'Ingresa un correo destinatario válido', 'error');
@@ -560,7 +554,6 @@ export default {
       }
     }
 
-    // Estado del Modal de confirmación de descarga de Pre-Nómina (CSV)
     const isPayrollDownloadModalOpen = ref(false);
     const payrollExportDailyBreakdown = ref(false);
 
@@ -702,7 +695,6 @@ export default {
       );
     }
 
-    // Exportar CSV directamente desde el navegador
     function exportCurrentReportCsv() {
       if (activeReportType.value === 'empleados') {
         isPayrollDownloadModalOpen.value = true;
@@ -760,11 +752,10 @@ export default {
       triggerCsvDownload(rows, `reporte_${activeReportType.value}_${dateStr}.csv`);
     }
 
-    // Estado del Modal de Resumen de Retardos e Incidencias por Colaborador
     const isIncidenciasModalOpen = ref(false);
     const isLoadingIncidencias = ref(false);
     const selectedEmpIncidencias = ref(null);
-    const incidenciasFilterTab = ref('incidencias'); // 'incidencias' | 'todos'
+    const incidenciasFilterTab = ref('incidencias');
 
     const displayedIncidenciasRows = computed(() => {
       const emp = selectedEmpIncidencias.value;
@@ -916,7 +907,6 @@ export default {
       sortDir.value = def.dir;
     }
 
-    // Resetear filtros
     function resetFilters() {
       filterEmployee.value = 'TODOS';
       filterReloj.value = 'TODOS';
@@ -961,7 +951,15 @@ export default {
       await loadEmailConfig();
     });
 
+    expose({
+      exportCurrentReportCsv,
+      openSendEmailModal,
+      openContpaqiModal,
+      isConfigModalOpen
+    });
+
     return {
+      isDesktop,
       activeReportType,
       reportTypes,
       datePreset,
@@ -1028,517 +1026,72 @@ export default {
     };
   },
   template: `
-    <div class="w-full space-y-6 animate-in fade-in duration-150 pb-12">
+    <div class="w-full flex flex-col flex-1 min-h-0">
+      <ViewReportesDesktop
+        v-if="isDesktop"
+        v-model:active-report-type="activeReportType"
+        v-model:custom-start-date="customStartDate"
+        v-model:custom-end-date="customEndDate"
+        v-model:filter-employee="filterEmployee"
+        v-model:filter-reloj="filterReloj"
+        v-model:filter-area="filterArea"
+        v-model:filter-status="filterStatus"
+        v-model:sort-key="sortKey"
+        v-model:search-query="searchQuery"
+        :report-types="reportTypes"
+        :date-preset="datePreset"
+        :employee-select-options="employeeSelectOptions"
+        :reloj-select-options="relojSelectOptions"
+        :area-select-options="areaSelectOptions"
+        :status-select-options="statusSelectOptions"
+        :sort-select-options="sortSelectOptions"
+        :sort-dir="sortDir"
+        :filtered-rows="filteredRows"
+        :sort-icon-class="sortIconClass"
+        @update-date-preset="updateDatePreset"
+        @custom-date-change="onCustomDateChange"
+        @reset-filters="resetFilters"
+        @toggle-sort="toggleSort"
+        @toggle-sort-dir="toggleSortDir"
+        @open-incidencias="openIncidenciasModal"
+      />
 
-      <!-- SELECTOR DE TIPOS DE REPORTE (TABS EJECUTIVAS) -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-        <button
-          v-for="rt in reportTypes"
-          :key="rt.id"
-          type="button"
-          @click="activeReportType = rt.id"
-          class="px-4 py-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2"
-          :class="activeReportType === rt.id 
-            ? 'bg-[#18181B] text-white border-transparent shadow-sm' 
-            : 'bg-white hover:bg-charcoal-50/80 text-charcoal-800 border-charcoal-200 shadow-2xs'">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <span class="w-5 flex items-center justify-center shrink-0"><i :class="['ph', rt.icon, 'text-base', activeReportType === rt.id ? 'text-white' : 'text-charcoal-400']"></i></span>
-            <h4 class="font-semibold text-xs sm:text-sm tracking-tight leading-snug truncate">{{ rt.label }}</h4>
-          </div>
-          <span v-if="activeReportType === rt.id" class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white/20 text-white uppercase tracking-wider shrink-0">
-            Activo
-          </span>
-        </button>
-      </div>
+      <ViewReportesMobile
+        v-else
+        v-model:active-report-type="activeReportType"
+        v-model:custom-start-date="customStartDate"
+        v-model:custom-end-date="customEndDate"
+        v-model:filter-employee="filterEmployee"
+        v-model:filter-reloj="filterReloj"
+        v-model:filter-area="filterArea"
+        v-model:filter-status="filterStatus"
+        v-model:sort-key="sortKey"
+        v-model:search-query="searchQuery"
+        :report-types="reportTypes"
+        :date-preset="datePreset"
+        :employee-select-options="employeeSelectOptions"
+        :reloj-select-options="relojSelectOptions"
+        :area-select-options="areaSelectOptions"
+        :status-select-options="statusSelectOptions"
+        :sort-select-options="sortSelectOptions"
+        :sort-dir="sortDir"
+        :filtered-rows="filteredRows"
+        :is-loading="isLoading"
+        :sort-icon-class="sortIconClass"
+        @update-date-preset="updateDatePreset"
+        @custom-date-change="onCustomDateChange"
+        @reset-filters="resetFilters"
+        @toggle-sort="toggleSort"
+        @toggle-sort-dir="toggleSortDir"
+        @fetch-report="fetchReport"
+        @export-csv="exportCurrentReportCsv"
+        @open-contpaqi="openContpaqiModal"
+        @open-email="openSendEmailModal"
+        @open-smtp="isConfigModalOpen = true"
+        @open-incidencias="openIncidenciasModal"
+      />
 
-      <!-- BARRA DE FILTROS AVANZADOS -->
-      <div class="bg-white rounded-3xl border border-charcoal-200 p-5 shadow-sm space-y-4">
-        
-        <!-- Fila Superior: Presets de Fecha y Acciones -->
-        <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 border-b border-charcoal-100 pb-3">
-          <div class="flex items-center gap-1.5 flex-wrap">
-            <span class="text-xs font-bold text-charcoal-400 uppercase tracking-wider mr-1">Periodo:</span>
-            <button
-              v-for="p in [
-                { id: 'hoy', label: 'Hoy' },
-                { id: 'ayer', label: 'Ayer' },
-                { id: 'semana', label: 'Esta Semana' },
-                { id: 'quincena', label: 'Esta Quincena' },
-                { id: 'mes', label: 'Este Mes' },
-                { id: 'todos', label: 'Histórico' },
-                { id: 'custom', label: 'Personalizado' }
-              ]"
-              :key="p.id"
-              type="button"
-              @click="updateDatePreset(p.id)"
-              class="px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
-              :class="datePreset === p.id ? 'bg-charcoal-900 text-white' : 'bg-charcoal-50 hover:bg-charcoal-100 text-charcoal-700 border border-charcoal-200'">
-              {{ p.label }}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            @click="resetFilters"
-            class="text-xs font-semibold text-charcoal-500 hover:text-black flex items-center gap-1 cursor-pointer">
-            <i class="ph ph-arrow-counter-clockwise"></i>
-            <span>Limpiar Filtros</span>
-          </button>
-        </div>
-
-        <!-- Fila Inferior: Selectores de Rango y Catálogos -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 pt-1 text-xs">
-          
-          <!-- Rango Desde -->
-          <div>
-            <label class="block font-bold text-charcoal-600 mb-1">Fecha Inicial</label>
-            <HeaderDatePicker
-              v-model="customStartDate"
-              placeholder="Desde..."
-              ariaLabel="Fecha Inicial"
-              :rangeStart="customStartDate"
-              :rangeEnd="customEndDate"
-              block
-              compact
-              @change="onCustomDateChange('start')"
-            />
-          </div>
-
-          <!-- Rango Hasta -->
-          <div>
-            <label class="block font-bold text-charcoal-600 mb-1">Fecha Final</label>
-            <HeaderDatePicker
-              v-model="customEndDate"
-              placeholder="Hasta..."
-              ariaLabel="Fecha Final"
-              :rangeStart="customStartDate"
-              :rangeEnd="customEndDate"
-              block
-              compact
-              @change="onCustomDateChange('end')"
-            />
-          </div>
-
-          <!-- Filtro Colaborador -->
-          <div>
-            <label class="block font-bold text-charcoal-600 mb-1">Colaborador</label>
-            <HeaderSelect
-              v-model="filterEmployee"
-              :options="employeeSelectOptions"
-              icon="ph-user"
-              ariaLabel="Filtrar por colaborador"
-              menuWidth="w-72"
-              block
-              compact
-              searchable
-              searchPlaceholder="Buscar por ID o nombre..."
-            />
-          </div>
-
-          <!-- Filtro Reloj Checador -->
-          <div>
-            <label class="block font-bold text-charcoal-600 mb-1">Reloj Checador</label>
-            <HeaderSelect
-              v-model="filterReloj"
-              :options="relojSelectOptions"
-              icon="ph-fingerprint"
-              ariaLabel="Filtrar por reloj checador"
-              menuWidth="w-64"
-              block
-              compact
-            />
-          </div>
-
-          <!-- Filtro Área -->
-          <div>
-            <label class="block font-bold text-charcoal-600 mb-1">Área / Turno</label>
-            <HeaderSelect
-              v-model="filterArea"
-              :options="areaSelectOptions"
-              icon="ph-stack"
-              ariaLabel="Filtrar por área"
-              menuWidth="w-64"
-              block
-              compact
-            />
-          </div>
-
-          <!-- Filtro Estatus Checada -->
-          <div>
-            <label class="block font-bold text-charcoal-600 mb-1">Filtro Estatus</label>
-            <HeaderSelect
-              v-model="filterStatus"
-              :options="statusSelectOptions"
-              icon="ph-funnel"
-              ariaLabel="Filtrar por estatus de checada"
-              align="right"
-              menuWidth="w-64"
-              block
-              compact
-            />
-          </div>
-
-        </div>
-
-      </div>
-
-      <!-- TABLA PRINCIPAL DE DATOS DEL REPORTE -->
-      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm flex flex-col">
-        
-        <!-- Barra de título y buscador dentro de la tabla -->
-        <div class="p-4 sm:p-5 border-b border-charcoal-100 rounded-t-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-charcoal-50/50">
-          <div class="flex items-center gap-3 min-w-0">
-            <span class="w-5 flex items-center justify-center shrink-0">
-              <i :class="['ph', reportTypes.find(r => r.id === activeReportType)?.icon || 'ph-chart-bar', 'text-lg text-charcoal-400']"></i>
-            </span>
-            <p class="text-xs text-charcoal-500 min-w-0">
-              <b class="text-charcoal-800">{{ filteredRows.length }}</b> registros encontrados
-            </p>
-          </div>
-
-          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
-            <div class="flex items-center gap-1.5 shrink-0">
-              <HeaderSelect
-                v-model="sortKey"
-                :options="sortSelectOptions"
-                icon="ph-arrows-down-up"
-                prefix="Orden:"
-                ariaLabel="Ordenar reporte por"
-                align="right"
-                menuWidth="w-60"
-                compact
-              />
-              <button
-                type="button"
-                @click="toggleSortDir"
-                :title="sortDir === 'asc' ? 'Orden ascendente (clic para descendente)' : 'Orden descendente (clic para ascendente)'"
-                class="h-9 px-3 rounded-2xl border border-charcoal-200 hover:border-charcoal-300 bg-white hover:bg-charcoal-50 text-xs font-bold text-charcoal-800 inline-flex items-center gap-1.5 cursor-pointer transition-all shadow-xs">
-                <i :class="['ph text-sm text-charcoal-600', sortDir === 'asc' ? 'ph-sort-ascending' : 'ph-sort-descending']"></i>
-                <span>{{ sortDir === 'asc' ? 'Asc' : 'Desc' }}</span>
-              </button>
-            </div>
-
-            <div class="relative w-full sm:w-64">
-              <i class="ph ph-magnifying-glass absolute left-3 top-2.5 text-charcoal-400 text-sm"></i>
-              <input
-                type="text"
-                v-model="searchQuery"
-                placeholder="Buscar en el reporte..."
-                class="w-full h-9 pl-9 pr-3 rounded-2xl border border-charcoal-200 bg-white text-xs focus:ring-2 focus:ring-black focus:outline-none"
-              />
-            </div>
-          </div>
-        </div>
-
-        <!-- TABLA DINÁMICA SEGÚN REPORTE -->
-        <div class="overflow-x-auto rounded-b-3xl">
-          
-          <!-- REPORTE 1: EMPLEADOS / PRE-NÓMINA -->
-          <table v-if="activeReportType === 'empleados'" class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
-                <th @click="toggleSort('codigo_empleado')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">ID <i :class="['ph text-xs', sortIconClass('codigo_empleado')]"></i></span>
-                </th>
-                <th @click="toggleSort('nombre')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Colaborador <i :class="['ph text-xs', sortIconClass('nombre')]"></i></span>
-                </th>
-                <th @click="toggleSort('area_nombre')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Área / Turno <i :class="['ph text-xs', sortIconClass('area_nombre')]"></i></span>
-                </th>
-                <th @click="toggleSort('dias_asistidos')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Días Asist. <i :class="['ph text-xs', sortIconClass('dias_asistidos')]"></i></span>
-                </th>
-                <th @click="toggleSort('retardos')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Retardos <i :class="['ph text-xs', sortIconClass('retardos')]"></i></span>
-                </th>
-                <th @click="toggleSort('dias_incompletos')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Incompletos <i :class="['ph text-xs', sortIconClass('dias_incompletos')]"></i></span>
-                </th>
-                <th @click="toggleSort('horas_trabajadas')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Horas Trab. <i :class="['ph text-xs', sortIconClass('horas_trabajadas')]"></i></span>
-                </th>
-                <th @click="toggleSort('total_validas')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Válidas <i :class="['ph text-xs', sortIconClass('total_validas')]"></i></span>
-                </th>
-                <th @click="toggleSort('total_rebotes')" class="py-3 px-3 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Rebotes <i :class="['ph text-xs', sortIconClass('total_rebotes')]"></i></span>
-                </th>
-                <th @click="toggleSort('estatus')" class="py-3 px-5 text-right cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-end gap-1">Estatus Pre-Nómina <i :class="['ph text-xs', sortIconClass('estatus')]"></i></span>
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-charcoal-100 text-xs">
-              <tr v-for="row in filteredRows" :key="row.codigo_empleado" class="hover:bg-charcoal-50/60 transition-colors">
-                <td class="py-3.5 px-5 mono-code font-bold text-charcoal-900">#{{ row.codigo_empleado }}</td>
-                <td class="py-3.5 px-4">
-                  <div class="font-bold text-charcoal-900">{{ row.nombre }}</div>
-                  <div class="text-[10px] text-charcoal-400">{{ row.puesto }}</div>
-                </td>
-                <td class="py-3.5 px-4">
-                  <div class="font-medium text-charcoal-800">{{ row.area_nombre }}</div>
-                  <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
-                    <span v-if="row.sucursal_base_nombre" class="px-1.5 py-0.5 rounded bg-charcoal-100 text-charcoal-700 text-[9px] font-bold uppercase tracking-wider">Base: {{ row.sucursal_base_nombre }}</span>
-                    <span v-if="row.horario_origen === 'PERSONALIZADO'" class="px-1.5 py-0.5 rounded bg-[#18181B] text-white text-[9px] font-bold uppercase tracking-wider">Personalizado</span>
-                    <span v-else-if="row.es_horario_mixto" class="px-1.5 py-0.5 rounded bg-charcoal-100 text-charcoal-700 text-[9px] font-bold uppercase tracking-wider">Mixto</span>
-                    <span v-if="row.horario_origen !== 'PERSONALIZADO'" class="text-[10px] text-charcoal-400 mono-code">{{ row.horario_nombre || row.turno }}</span>
-                  </div>
-                </td>
-                <td class="py-3.5 px-3 text-center mono-code font-bold text-charcoal-900 bg-charcoal-50/50">
-                  {{ row.dias_asistidos ?? row.dias_activos ?? 0 }}
-                </td>
-                <td class="py-3.5 px-3 text-center mono-code font-bold" :class="(row.retardos > 0) ? 'text-rose-600' : 'text-charcoal-400'">
-                  {{ row.retardos || 0 }}
-                </td>
-                <td class="py-3.5 px-3 text-center mono-code font-bold" :class="(row.dias_incompletos > 0) ? 'text-charcoal-900' : 'text-charcoal-400'">
-                  {{ row.dias_incompletos || 0 }}
-                </td>
-                <td class="py-3.5 px-3 text-center mono-code font-bold text-charcoal-900">
-                  {{ row.horas_trabajadas || 0 }}h
-                </td>
-                <td class="py-3.5 px-3 text-center mono-code font-bold text-charcoal-900">
-                  {{ row.total_validas || 0 }}
-                </td>
-                <td class="py-3.5 px-3 text-center mono-code font-semibold text-charcoal-400">
-                  {{ row.total_rebotes || 0 }}
-                </td>
-                <td class="py-3.5 px-5 text-right">
-                  <div class="inline-flex items-center justify-end gap-2.5">
-                    <span v-if="row.total_validas > 0" class="text-[11px] font-semibold"
-                      :class="{
-                        'text-charcoal-900': row.estatus === 'ASISTENCIA PUNTUAL',
-                        'text-rose-600': row.estatus && row.estatus.includes('RETARDO'),
-                        'text-charcoal-600': row.estatus && row.estatus.includes('INCOMPLETO') && !row.estatus.includes('RETARDO'),
-                        'text-charcoal-400': !row.estatus || row.estatus === 'SIN REGISTROS'
-                      }">
-                      {{ row.estatus }}
-                    </span>
-                    <span v-else class="text-[11px] font-semibold text-charcoal-400">
-                      SIN REGISTROS
-                    </span>
-                    <button
-                      type="button"
-                      @click="openIncidenciasModal(row)"
-                      title="Ver resumen de retardos e incidencias"
-                      aria-label="Ver resumen de retardos e incidencias"
-                      class="w-7 h-7 rounded-xl inline-flex items-center justify-center border border-charcoal-200 bg-white text-charcoal-500 hover:bg-[#18181B] hover:text-white hover:border-[#18181B] transition-all cursor-pointer shrink-0 shadow-2xs">
-                      <i class="ph ph-eye text-sm"></i>
-                    </button>
-                  </div>
-                </td>
-              </tr>
-              <tr v-if="!filteredRows.length">
-                <td colspan="10" class="py-12 text-center text-charcoal-400">
-                  No se encontraron colaboradores para los filtros seleccionados.
-                </td>
-              </tr>
-            </tbody>
-          </table>
-
-          <!-- REPORTE 2: BITÁCORA DETALLADA -->
-          <table v-else-if="activeReportType === 'bitacora'" class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
-                <th @click="toggleSort('id')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">ID <i :class="['ph text-xs', sortIconClass('id')]"></i></span>
-                </th>
-                <th @click="toggleSort('codigo_empleado')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Empleado <i :class="['ph text-xs', sortIconClass('codigo_empleado')]"></i></span>
-                </th>
-                <th @click="toggleSort('area')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Área <i :class="['ph text-xs', sortIconClass('area')]"></i></span>
-                </th>
-                <th @click="toggleSort('reloj_nombre')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Reloj Checador <i :class="['ph text-xs', sortIconClass('reloj_nombre')]"></i></span>
-                </th>
-                <th @click="toggleSort('metodo')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Método de Acceso <i :class="['ph text-xs', sortIconClass('metodo')]"></i></span>
-                </th>
-                <th @click="toggleSort('fecha_hora_evento')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Fecha y Hora <i :class="['ph text-xs', sortIconClass('fecha_hora_evento')]"></i></span>
-                </th>
-                <th @click="toggleSort('es_rebote')" class="py-3 px-5 text-right cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-end gap-1">Estatus Anti-Rebote <i :class="['ph text-xs', sortIconClass('es_rebote')]"></i></span>
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-charcoal-100 text-xs">
-              <tr v-for="row in filteredRows" :key="row.id" class="hover:bg-charcoal-50/60 transition-colors">
-                <td class="py-3.5 px-5 mono-code font-bold text-charcoal-500">#{{ row.id }}</td>
-                <td class="py-3.5 px-4">
-                  <div class="font-bold text-charcoal-900">{{ row.nombre }}</div>
-                  <div class="text-[10px] text-charcoal-400 mono-code">Código #{{ row.codigo_empleado }}</div>
-                </td>
-                <td class="py-3.5 px-4 font-medium text-charcoal-800">{{ row.area }}</td>
-                <td class="py-3.5 px-4 text-charcoal-700 font-medium">
-                  <div>{{ row.reloj_nombre }}</div>
-                  <div v-if="row.sucursal_nombre" class="text-[10px] text-charcoal-400">Suc. {{ row.sucursal_nombre }}</div>
-                </td>
-                <td class="py-3.5 px-4">
-                  <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-charcoal-700">
-                    <i :class="[\'ph text-charcoal-400\', row.metodo === 'ROSTRO' ? 'ph-scan' : (row.metodo === 'HUELLA' ? 'ph-fingerprint' : 'ph-key')]"></i>
-                    <span>{{ row.metodo }}</span>
-                  </span>
-                </td>
-                <td class="py-3.5 px-4 mono-code text-[11px] text-charcoal-800 font-semibold">
-                  {{ row.fecha_hora_display }}
-                </td>
-                <td class="py-3.5 px-5 text-right">
-                  <span v-if="!row.es_rebote" class="text-[11px] font-semibold text-charcoal-900">
-                    VÁLIDO
-                  </span>
-                  <span v-else class="text-[11px] font-medium text-charcoal-400">
-                    REBOTE &lt;180S
-                  </span>
-                </td>
-              </tr>
-              <tr v-if="!filteredRows.length">
-                <td colspan="7" class="py-12 text-center text-charcoal-400">
-                  No hay registros de checadas en este periodo con los filtros seleccionados.
-                </td>
-              </tr>
-            </tbody>
-          </table>
-
-          <!-- REPORTE 3: RELOJES CHECADORES -->
-          <table v-else-if="activeReportType === 'relojes'" class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
-                <th @click="toggleSort('nombre')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Reloj / Terminal <i :class="['ph text-xs', sortIconClass('nombre')]"></i></span>
-                </th>
-                <th @click="toggleSort('ip')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Dirección IP <i :class="['ph text-xs', sortIconClass('ip')]"></i></span>
-                </th>
-                <th @click="toggleSort('ubicacion')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Ubicación <i :class="['ph text-xs', sortIconClass('ubicacion')]"></i></span>
-                </th>
-                <th @click="toggleSort('total_eventos_periodo')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Eventos en Periodo <i :class="['ph text-xs', sortIconClass('total_eventos_periodo')]"></i></span>
-                </th>
-                <th @click="toggleSort('validas')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Checadas Válidas <i :class="['ph text-xs', sortIconClass('validas')]"></i></span>
-                </th>
-                <th @click="toggleSort('rebotes')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Rebotes Depurados <i :class="['ph text-xs', sortIconClass('rebotes')]"></i></span>
-                </th>
-                <th @click="toggleSort('usuarios_distintos')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Usuarios Únicos <i :class="['ph text-xs', sortIconClass('usuarios_distintos')]"></i></span>
-                </th>
-                <th @click="toggleSort('ultimo_envio')" class="py-3 px-5 text-right cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-end gap-1">Último Envío <i :class="['ph text-xs', sortIconClass('ultimo_envio')]"></i></span>
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-charcoal-100 text-xs">
-              <tr v-for="row in filteredRows" :key="row.id" class="hover:bg-charcoal-50/60 transition-colors">
-                <td class="py-4 px-5">
-                  <div class="font-bold text-charcoal-900">{{ row.nombre }}</div>
-                  <div class="text-[10px] text-charcoal-400">
-                    {{ row.modelo }}<span v-if="row.sucursal_nombre"> · Suc. {{ row.sucursal_nombre }}</span>
-                  </div>
-                </td>
-                <td class="py-4 px-4 mono-code text-charcoal-800 font-bold">{{ row.ip }}</td>
-                <td class="py-4 px-4 text-charcoal-700">{{ row.ubicacion }}</td>
-                <td class="py-4 px-4 text-center mono-code font-bold text-charcoal-900 text-sm">
-                  {{ row.total_eventos_periodo }}
-                </td>
-                <td class="py-4 px-4 text-center mono-code font-bold text-charcoal-900">
-                  {{ row.validas }}
-                </td>
-                <td class="py-4 px-4 text-center mono-code font-semibold text-charcoal-400">
-                  {{ row.rebotes }}
-                </td>
-                <td class="py-4 px-4 text-center mono-code font-bold text-charcoal-900">
-                  {{ row.usuarios_distintos }}
-                </td>
-                <td class="py-4 px-5 text-right mono-code text-[11px]"
-                  :class="(row.ultimo_envio && row.ultimo_envio !== 'Sin envíos') ? 'text-charcoal-700 font-medium' : 'text-charcoal-400'">
-                  {{ row.ultimo_envio || row.ultima_actividad || 'Sin envíos' }}
-                </td>
-              </tr>
-              <tr v-if="!filteredRows.length">
-                <td colspan="8" class="py-12 text-center text-charcoal-400">
-                  No se encontraron terminales registradas.
-                </td>
-              </tr>
-            </tbody>
-          </table>
-
-          <!-- REPORTE 4: ÁREAS Y TURNOS -->
-          <table v-else-if="activeReportType === 'areas'" class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
-                <th @click="toggleSort('codigo')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Código <i :class="['ph text-xs', sortIconClass('codigo')]"></i></span>
-                </th>
-                <th @click="toggleSort('nombre')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Área / Departamento <i :class="['ph text-xs', sortIconClass('nombre')]"></i></span>
-                </th>
-                <th @click="toggleSort('responsable')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Responsable <i :class="['ph text-xs', sortIconClass('responsable')]"></i></span>
-                </th>
-                <th @click="toggleSort('turno')" class="py-3 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Turno y Horario <i :class="['ph text-xs', sortIconClass('turno')]"></i></span>
-                </th>
-                <th @click="toggleSort('plantilla')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Plantilla Total <i :class="['ph text-xs', sortIconClass('plantilla')]"></i></span>
-                </th>
-                <th @click="toggleSort('colaboradores_presentes')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Colaboradores Presentes <i :class="['ph text-xs', sortIconClass('colaboradores_presentes')]"></i></span>
-                </th>
-                <th @click="toggleSort('cobertura_pct')" class="py-3 px-4 text-center cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-center gap-1">Cobertura <i :class="['ph text-xs', sortIconClass('cobertura_pct')]"></i></span>
-                </th>
-                <th @click="toggleSort('total_validas')" class="py-3 px-5 text-right cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center justify-end gap-1">Marcajes Válidos <i :class="['ph text-xs', sortIconClass('total_validas')]"></i></span>
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-charcoal-100 text-xs">
-              <tr v-for="row in filteredRows" :key="row.id" class="hover:bg-charcoal-50/60 transition-colors">
-                <td class="py-4 px-5 mono-code font-bold text-charcoal-600">{{ row.codigo }}</td>
-                <td class="py-4 px-4">
-                  <div class="font-bold text-charcoal-900">{{ row.nombre }}</div>
-                  <div v-if="row.sucursal_nombre" class="text-[10px] text-charcoal-400">Suc. {{ row.sucursal_nombre }}</div>
-                </td>
-                <td class="py-4 px-4 text-charcoal-700 font-medium">{{ row.responsable }}</td>
-                <td class="py-4 px-4">
-                  <div class="font-medium text-charcoal-800">{{ row.turno }}</div>
-                  <div class="text-[10px] text-charcoal-400 mono-code">{{ row.horario }}</div>
-                </td>
-                <td class="py-4 px-4 text-center mono-code font-bold text-charcoal-900">
-                  {{ row.plantilla }} personas
-                </td>
-                <td class="py-4 px-4 text-center mono-code font-bold text-charcoal-900">
-                  {{ row.colaboradores_presentes }}
-                </td>
-                <td class="py-4 px-4 text-center">
-                  <div class="inline-flex items-center gap-1.5">
-                    <span class="mono-code font-bold text-charcoal-900">{{ row.cobertura_pct }}%</span>
-                    <div class="w-12 h-2 rounded-full bg-charcoal-100 overflow-hidden">
-                      <div class="h-full bg-charcoal-900 rounded-full" :style="{ width: row.cobertura_pct + '%' }"></div>
-                    </div>
-                  </div>
-                </td>
-                <td class="py-4 px-5 text-right mono-code font-black text-charcoal-900 text-sm">
-                  {{ row.total_validas }}
-                </td>
-              </tr>
-              <tr v-if="!filteredRows.length">
-                <td colspan="8" class="py-12 text-center text-charcoal-400">
-                  No se encontraron áreas registradas.
-                </td>
-              </tr>
-            </tbody>
-          </table>
-
-        </div>
-
-      </div>
-
-      <!-- MODAL: ENVIAR REPORTE POR CORREO (DISTRIBUCIÓN HORIZONTAL 2 COLUMNAS) -->
+      <!-- MODAL 1: ENVIAR REPORTE POR CORREO ELECTRÓNICO -->
       <ModalBase
         v-if="isEmailModalOpen"
         title="Enviar Reporte por Correo Electrónico"
@@ -1550,10 +1103,8 @@ export default {
 
         <div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch text-xs">
 
-          <!-- Columna Izquierda (5 cols): Resumen del Reporte, Estado SMTP y Adjunto -->
           <div class="md:col-span-5 flex flex-col justify-between space-y-3.5">
             <div class="space-y-3.5">
-              <!-- Resumen del Reporte -->
               <div class="p-4 rounded-2xl bg-charcoal-50 border border-charcoal-200 space-y-1.5">
                 <div class="font-bold text-charcoal-900 flex items-center justify-between gap-2">
                   <span>{{ reportData.title }}</span>
@@ -1567,7 +1118,6 @@ export default {
                 </div>
               </div>
 
-              <!-- Alerta Estado Remitente SMTP -->
               <div v-if="!emailConfig.is_configured" class="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-center justify-between gap-2">
                 <div class="flex items-center gap-2">
                   <i class="ph ph-warning-circle text-base text-amber-600 shrink-0"></i>
@@ -1582,25 +1132,16 @@ export default {
               </div>
               <div v-else class="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-emerald-800 text-[11px] flex items-center gap-2">
                 <i class="ph ph-check-circle text-base text-emerald-600 shrink-0"></i>
-                <span class="truncate">Se enviará desde: <b class="font-mono text-emerald-900">{{ emailConfig.smtp_user }}</b></span>
+                <span class="truncate">Remitente: <b class="mono-code">{{ emailConfig.smtp_user }}</b></span>
               </div>
             </div>
 
-            <!-- Adjuntar CSV -->
-            <label class="flex items-center gap-2.5 p-3.5 rounded-2xl border border-charcoal-200 bg-white hover:bg-charcoal-50 cursor-pointer">
-              <input
-                type="checkbox"
-                v-model="emailForm.attach_csv"
-                class="w-4 h-4 rounded text-black focus:ring-black shrink-0"
-              />
-              <div>
-                <div class="font-bold text-charcoal-900">Adjuntar archivo CSV completo</div>
-                <div class="text-[11px] text-charcoal-500">Permite abrir y procesar la información en Excel.</div>
-              </div>
+            <label class="flex items-center gap-2.5 cursor-pointer pt-1">
+              <input type="checkbox" v-model="emailForm.attach_csv" class="w-4 h-4 rounded text-black focus:ring-black" />
+              <span class="font-semibold text-charcoal-800">Adjuntar archivo CSV descargable</span>
             </label>
           </div>
 
-          <!-- Columna Derecha (7 cols): Destinatario, Asunto y Notas -->
           <div class="md:col-span-7 space-y-3.5">
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -1609,7 +1150,7 @@ export default {
                   type="email"
                   v-model="emailForm.to_email"
                   placeholder="ejemplo@empresa.com"
-                  class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white text-xs font-mono focus:ring-2 focus:ring-black focus:outline-none"
+                  class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white text-xs font-mono focus:ring-2 focus:ring-black focus:outline-none"
                 />
               </div>
 
@@ -1618,7 +1159,7 @@ export default {
                 <input
                   type="text"
                   v-model="emailForm.subject"
-                  class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white text-xs focus:ring-2 focus:ring-black focus:outline-none"
+                  class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white text-xs focus:ring-2 focus:ring-black focus:outline-none"
                 />
               </div>
             </div>
@@ -1633,7 +1174,6 @@ export default {
               ></textarea>
             </div>
 
-            <!-- Spinner al enviar -->
             <div v-if="emailSending" class="p-3 rounded-xl bg-charcoal-100 text-charcoal-800 flex items-center justify-center gap-2 font-bold">
               <i class="ph ph-spinner animate-spin text-base"></i>
               <span>Conectando con SMTP y enviando correo...</span>
@@ -1643,7 +1183,7 @@ export default {
         </div>
       </ModalBase>
 
-      <!-- MODAL: AJUSTES DIRECTOS DE SERVIDOR SMTP -->
+      <!-- MODAL 2: AJUSTES DIRECTOS DE SERVIDOR SMTP -->
       <ModalBase
         v-if="isConfigModalOpen"
         title="Configuración de Servidor de Correo (SMTP)"
@@ -1678,7 +1218,7 @@ export default {
                 type="text"
                 v-model="smtpForm.smtp_host"
                 placeholder="smtp.gmail.com"
-                class="w-full h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
               />
             </div>
 
@@ -1689,14 +1229,14 @@ export default {
                   type="number"
                   v-model="smtpForm.smtp_port"
                   placeholder="587"
-                  class="w-full h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
+                  class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
                 />
               </div>
               <div>
                 <label class="block font-bold text-charcoal-700 mb-1">Seguridad</label>
                 <select
                   v-model="smtpForm.smtp_security"
-                  class="w-full h-9 px-2 rounded-xl border border-charcoal-200 bg-white text-xs font-medium focus:ring-2 focus:ring-black focus:outline-none">
+                  class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-2 rounded-xl border border-charcoal-200 bg-white text-xs font-medium focus:ring-2 focus:ring-black focus:outline-none">
                   <option value="STARTTLS">STARTTLS</option>
                   <option value="SSL/TLS">SSL/TLS</option>
                   <option value="NONE">Ninguna</option>
@@ -1710,7 +1250,7 @@ export default {
                 type="email"
                 v-model="smtpForm.smtp_user"
                 placeholder="tu_correo@gmail.com"
-                class="w-full h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
               />
             </div>
 
@@ -1728,7 +1268,7 @@ export default {
                 :type="showSmtpPass ? 'text' : 'password'"
                 v-model="smtpForm.smtp_password"
                 placeholder="16 caracteres (App Password)"
-                class="w-full h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
               />
             </div>
 
@@ -1738,7 +1278,7 @@ export default {
                 type="text"
                 v-model="smtpForm.remitente_nombre"
                 placeholder="notificaciones@access.com"
-                class="w-full h-9 px-3 rounded-xl border border-charcoal-200 bg-white text-xs focus:ring-2 focus:ring-black focus:outline-none"
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3 rounded-xl border border-charcoal-200 bg-white text-xs focus:ring-2 focus:ring-black focus:outline-none"
               />
             </div>
 
@@ -1748,7 +1288,7 @@ export default {
                 type="email"
                 v-model="smtpForm.destinatario_default"
                 placeholder="destinatario@empresa.com"
-                class="w-full h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3 rounded-xl border border-charcoal-200 bg-white font-mono text-xs focus:ring-2 focus:ring-black focus:outline-none"
               />
             </div>
           </div>
@@ -1757,12 +1297,12 @@ export default {
             <strong>Gmail / Google:</strong> Genera una Contraseña de Aplicación en <em>Seguridad &gt; Verificación en 2 pasos &gt; Contraseñas de aplicaciones</em>.
           </div>
 
-          <div class="flex items-center justify-between pt-2 border-t border-charcoal-100 gap-2">
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between pt-2 border-t border-charcoal-100 gap-2">
             <button
               type="button"
               @click="testSmtpSettings"
               :disabled="isTestingSmtp"
-              class="h-9 px-3.5 rounded-xl bg-white hover:bg-charcoal-100 text-charcoal-800 border border-charcoal-300 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+              class="min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3.5 rounded-xl bg-white hover:bg-charcoal-100 text-charcoal-800 border border-charcoal-300 font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50">
               <i :class="['ph', isTestingSmtp ? 'ph-spinner animate-spin' : 'ph-paper-plane-tilt']"></i>
               <span>{{ isTestingSmtp ? 'Probando...' : 'Probar Envío' }}</span>
             </button>
@@ -1771,7 +1311,7 @@ export default {
               type="button"
               @click="saveSmtpSettings"
               :disabled="isSavingSmtp"
-              class="h-9 px-4 rounded-xl bg-[#18181B] hover:bg-black text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs">
+              class="min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-4 rounded-xl bg-[#18181B] hover:bg-black text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs">
               <i :class="['ph', isSavingSmtp ? 'ph-spinner animate-spin' : 'ph-floppy-disk']"></i>
               <span>{{ isSavingSmtp ? 'Guardando...' : 'Guardar Configuración' }}</span>
             </button>
@@ -1780,7 +1320,7 @@ export default {
         </div>
       </ModalBase>
 
-      <!-- MODAL: CONFIRMACIÓN DE DESCARGA DE PRE-NÓMINA (CSV) -->
+      <!-- MODAL 3: CONFIRMACIÓN DE DESCARGA DE PRE-NÓMINA (CSV) -->
       <ModalBase
         v-if="isPayrollDownloadModalOpen"
         title="Descargar Pre-Nómina"
@@ -1822,7 +1362,7 @@ export default {
         </div>
       </ModalBase>
 
-      <!-- MODAL: EXPORTAR LAYOUT CONTPAQi NÓMINAS (.TXT) (DISTRIBUCIÓN HORIZONTAL AMPLIA) -->
+      <!-- MODAL 4: EXPORTAR LAYOUT CONTPAQi NÓMINAS (.TXT) -->
       <ModalBase
         v-if="isContpaqiModalOpen"
         title="Exportar Incidencias para CONTPAQi Nóminas (.txt)"
@@ -1841,14 +1381,14 @@ export default {
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label class="block font-bold text-charcoal-800 mb-1">Área / Departamento</label>
-              <select v-model="contpaqiForm.area_nombre" class="w-full h-10 px-3 rounded-xl border border-charcoal-200 bg-white font-semibold">
+              <select v-model="contpaqiForm.area_nombre" class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3 rounded-xl border border-charcoal-200 bg-white font-semibold">
                 <option value="TODAS">Todas las áreas</option>
                 <option v-for="aName in availableAreaOptions" :key="aName" :value="aName">{{ aName }}</option>
               </select>
             </div>
             <div>
               <label class="block font-bold text-charcoal-800 mb-1">Tipo de Periodo</label>
-              <select v-model="contpaqiForm.tipo_periodo" class="w-full h-10 px-3 rounded-xl border border-charcoal-200 bg-white font-semibold">
+              <select v-model="contpaqiForm.tipo_periodo" class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3 rounded-xl border border-charcoal-200 bg-white font-semibold">
                 <option value="Semanal">Semanal</option>
                 <option value="Quincenal">Quincenal</option>
                 <option value="Catorcenal">Catorcenal</option>
@@ -1857,12 +1397,12 @@ export default {
             <div>
               <label class="block font-bold text-charcoal-800 mb-1">Número de Periodo</label>
               <input v-model.number="contpaqiForm.numero_periodo" type="number" min="1" max="53"
-                class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 mono-code font-bold">
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 mono-code font-bold">
             </div>
             <div>
               <label class="block font-bold text-charcoal-800 mb-1">Ejercicio</label>
               <input v-model.number="contpaqiForm.ejercicio" type="number" min="2020" max="2099"
-                class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 mono-code font-bold">
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 mono-code font-bold">
             </div>
           </div>
 
@@ -1874,24 +1414,24 @@ export default {
               <div>
                 <label class="block font-bold text-charcoal-800 mb-1">Concepto para Faltas</label>
                 <input v-model="contpaqiForm.concepto_falta" type="text" maxlength="33"
-                  class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200">
+                  class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200">
               </div>
               <div>
                 <label class="block font-bold text-charcoal-800 mb-1">Concepto para Retardos</label>
                 <input v-model="contpaqiForm.concepto_retardo" type="text" maxlength="33"
-                  class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200">
+                  class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200">
               </div>
               <div>
                 <label class="block font-bold text-charcoal-800 mb-1">Concepto para Horas Extra</label>
                 <input v-model="contpaqiForm.concepto_extra" type="text" maxlength="33"
-                  class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200">
+                  class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200">
               </div>
             </div>
           </div>
         </div>
       </ModalBase>
 
-      <!-- MODAL: RESUMEN DE RETARDOS E INCIDENCIAS DE PRE-NÓMINA -->
+      <!-- MODAL 5: RESUMEN DE RETARDOS E INCIDENCIAS DE PRE-NÓMINA -->
       <ModalBase
         v-if="isIncidenciasModalOpen && selectedEmpIncidencias"
         title="Resumen de Retardos e Incidencias"
@@ -1903,7 +1443,6 @@ export default {
 
         <div class="space-y-4 text-xs">
 
-          <!-- Ficha del colaborador -->
           <div class="p-4 rounded-2xl bg-charcoal-50/70 border border-charcoal-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div class="flex items-start sm:items-center gap-3 min-w-0">
               <div class="w-9 h-9 rounded-full bg-[#18181B] text-white flex items-center justify-center text-xs font-bold shrink-0">
@@ -1954,9 +1493,8 @@ export default {
             </span>
           </div>
 
-          <!-- 4 KPIs ejecutivos -->
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div class="bg-white rounded-2xl p-4 border border-charcoal-200 shadow-2xs flex items-start justify-between gap-2">
+            <div class="bg-white rounded-2xl p-3.5 sm:p-4 border border-charcoal-200 shadow-2xs flex items-start justify-between gap-2">
               <div class="min-w-0">
                 <div
                   class="text-2xl font-black mono-code leading-none"
@@ -1964,12 +1502,12 @@ export default {
                   {{ selectedEmpIncidencias.retardos || 0 }}
                 </div>
                 <div class="text-xs font-bold text-charcoal-900 mt-1.5">Retardos</div>
-                <div class="text-[11px] text-charcoal-400 mono-code">{{ selectedEmpIncidencias.minutos_retardo_total || 0 }} min acumulados</div>
+                <div class="text-[11px] text-charcoal-400 mono-code">{{ selectedEmpIncidencias.minutos_retardo_total || 0 }} min acum.</div>
               </div>
               <i class="ph ph-clock-countdown text-xl text-charcoal-300 shrink-0"></i>
             </div>
 
-            <div class="bg-white rounded-2xl p-4 border border-charcoal-200 shadow-2xs flex items-start justify-between gap-2">
+            <div class="bg-white rounded-2xl p-3.5 sm:p-4 border border-charcoal-200 shadow-2xs flex items-start justify-between gap-2">
               <div class="min-w-0">
                 <div class="text-2xl font-black text-charcoal-900 mono-code leading-none">
                   {{ selectedEmpIncidencias.dias_incompletos || 0 }}
@@ -1980,7 +1518,7 @@ export default {
               <i class="ph ph-warning-circle text-xl text-charcoal-300 shrink-0"></i>
             </div>
 
-            <div class="bg-white rounded-2xl p-4 border border-charcoal-200 shadow-2xs flex items-start justify-between gap-2">
+            <div class="bg-white rounded-2xl p-3.5 sm:p-4 border border-charcoal-200 shadow-2xs flex items-start justify-between gap-2">
               <div class="min-w-0">
                 <div class="text-2xl font-black text-charcoal-900 mono-code leading-none">
                   {{ selectedEmpIncidencias.dias_asistidos || 0 }}
@@ -1991,7 +1529,7 @@ export default {
               <i class="ph ph-calendar-check text-xl text-charcoal-300 shrink-0"></i>
             </div>
 
-            <div class="bg-white rounded-2xl p-4 border border-charcoal-200 shadow-2xs flex items-start justify-between gap-2">
+            <div class="bg-white rounded-2xl p-3.5 sm:p-4 border border-charcoal-200 shadow-2xs flex items-start justify-between gap-2">
               <div class="min-w-0">
                 <div class="text-2xl font-black text-charcoal-900 mono-code leading-none">
                   {{ selectedEmpIncidencias.total_validas || 0 }}
@@ -2003,7 +1541,6 @@ export default {
             </div>
           </div>
 
-          <!-- Contenedor de tabla estilo módulo Reportes -->
           <div class="bg-white rounded-2xl border border-charcoal-200 shadow-2xs overflow-hidden flex flex-col">
             <div class="px-4 py-3 border-b border-charcoal-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-charcoal-50/50">
               <div class="flex items-center gap-2.5 min-w-0">
@@ -2018,14 +1555,14 @@ export default {
                 <button
                   type="button"
                   @click="incidenciasFilterTab = 'incidencias'"
-                  class="px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                  class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
                   :class="incidenciasFilterTab === 'incidencias' ? 'bg-[#18181B] text-white' : 'bg-white hover:bg-charcoal-100 text-charcoal-700 border border-charcoal-200'">
                   Solo Incidencias ({{ (selectedEmpIncidencias.incidencias_detalle || []).length }})
                 </button>
                 <button
                   type="button"
                   @click="incidenciasFilterTab = 'todos'"
-                  class="px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                  class="min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
                   :class="incidenciasFilterTab === 'todos' ? 'bg-[#18181B] text-white' : 'bg-white hover:bg-charcoal-100 text-charcoal-700 border border-charcoal-200'">
                   Todos los Días ({{ (selectedEmpIncidencias.dias_detalle || []).length }})
                 </button>
@@ -2054,10 +1591,10 @@ export default {
             </div>
 
             <div v-else class="overflow-x-auto max-h-80 overflow-y-auto">
-              <table class="w-full text-left border-collapse">
-                <thead class="sticky top-0 z-10">
+              <table class="w-full min-w-[680px] text-left border-collapse">
+                <thead class="sticky top-0 z-20">
                   <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50">
-                    <th class="py-2.5 px-4">Fecha</th>
+                    <th class="py-2.5 px-4 sticky left-0 z-30 bg-charcoal-50 border-r border-charcoal-100">Fecha</th>
                     <th class="py-2.5 px-3">Entrada</th>
                     <th class="py-2.5 px-3">Comida</th>
                     <th class="py-2.5 px-3">Salida</th>
@@ -2068,7 +1605,7 @@ export default {
                 </thead>
                 <tbody class="divide-y divide-charcoal-100 text-xs">
                   <tr v-for="d in displayedIncidenciasRows" :key="d.fecha" class="hover:bg-charcoal-50/60 transition-colors">
-                    <td class="py-3 px-4 mono-code whitespace-nowrap">
+                    <td class="py-3 px-4 mono-code whitespace-nowrap sticky left-0 z-10 bg-white border-r border-charcoal-100">
                       <div class="font-bold text-charcoal-900">{{ d.fecha }}</div>
                       <div v-if="d.horario_dia" class="text-[10px] text-charcoal-400 font-normal">{{ d.horario_dia }}</div>
                     </td>
@@ -2117,7 +1654,7 @@ export default {
                     <td class="py-3 px-3 text-center mono-code font-bold text-charcoal-900 bg-charcoal-50/50 whitespace-nowrap">
                       {{ d.horas > 0 ? (d.horas + 'h') : (d.es_incompleto ? '—' : '0h') }}
                     </td>
-                    <td class="py-3 px-3">
+                    <td class="py-3 px-3 whitespace-nowrap">
                       <div class="font-medium text-charcoal-800">{{ d.reloj }}</div>
                       <div class="inline-flex items-center gap-1 text-[10px] text-charcoal-400">
                         <i
@@ -2130,7 +1667,7 @@ export default {
                         <span>{{ d.metodo }} • {{ d.total_checadas }} reg.</span>
                       </div>
                     </td>
-                    <td class="py-3 px-4 text-right">
+                    <td class="py-3 px-4 text-right whitespace-nowrap">
                       <div class="flex flex-col items-end gap-0.5">
                         <template v-if="d.tipos_incidencia && d.tipos_incidencia.length">
                           <span
@@ -2169,7 +1706,6 @@ export default {
 
         </div>
       </ModalBase>
-
     </div>
   `
 };

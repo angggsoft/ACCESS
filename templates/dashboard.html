@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Access by quodo</title>
 
   <!-- Favicons Dinámicos / Adaptativos según el tema (Modo Claro vs Modo Oscuro) -->
@@ -261,11 +261,43 @@
       .gooey-tooltip-body,
       .gooey-tooltip-neck,
       .gooey-tooltip-drop,
-      .gooey-tooltip-content {
+      .gooey-tooltip-content,
+      .drawer-slide-in,
+      .bottom-nav-indicator,
+      .bottom-nav-item,
+      .bottom-nav-icon {
         transition-duration: 1ms !important;
         transition-delay: 0ms !important;
         animation: none !important;
       }
+    }
+
+    .bottom-nav-indicator {
+      transition: transform 480ms cubic-bezier(0.34, 1.45, 0.64, 1);
+      will-change: transform;
+    }
+    .bottom-nav-item {
+      transition: color 220ms ease, transform 160ms cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .bottom-nav-icon {
+      transition: transform 420ms cubic-bezier(0.34, 1.6, 0.64, 1);
+    }
+    .bottom-nav-icon.is-active {
+      transform: translateY(-1px) scale(1.12);
+    }
+
+    @keyframes drawerSlideIn {
+      from {
+        opacity: 0.7;
+        transform: translateX(100%);
+      }
+      to {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+    .drawer-slide-in {
+      animation: drawerSlideIn 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
     }
 
     /* Custom Scrollbar */
@@ -510,7 +542,7 @@
     }
   </script>
 </head>
-<body class="h-screen w-screen flex flex-col select-none overflow-hidden bg-offwhite">
+<body class="h-[100dvh] w-full flex flex-col overflow-hidden bg-offwhite">
 
   <!-- Vue 3 Root Application Mount -->
   <div id="app" v-cloak class="h-full w-full"></div>

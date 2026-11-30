@@ -1,11 +1,14 @@
-// Component: ViewEmpleados
-// Directorio de Empleados por Sucursal (Enrolamiento Físico en Reloj + Auto-Descubrimiento Push)
+// Component: ViewEmpleados (Controlador)
+// Mantiene lógica de negocio, filtros, CSV, modales compartidos (Ficha Colaborador / Horario / CSV) y expose({ openEditByCode }).
+// Renderiza ViewEmpleadosDesktop (>= 1180px) o ViewEmpleadosMobile (< 1180px) según useViewport().
 
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import ModalBase, { morphCollapseHooks } from './ModalBase.js';
-import HeaderSelect from './HeaderSelect.js';
 import { confirmDialog } from './ModalConfirm.js';
 import ScheduleBlocksEditor from './ScheduleBlocksEditor.js';
+import { useViewport } from '../composables/useViewport.js';
+import ViewEmpleadosDesktop from './views/empleados/ViewEmpleadosDesktop.js';
+import ViewEmpleadosMobile from './views/empleados/ViewEmpleadosMobile.js';
 
 const WEEK_DAYS = [
   { num: '1', label: 'Lun' },
@@ -19,7 +22,12 @@ const WEEK_DAYS = [
 
 export default {
   name: 'ViewEmpleados',
-  components: { ModalBase, HeaderSelect, ScheduleBlocksEditor },
+  components: {
+    ModalBase,
+    ScheduleBlocksEditor,
+    ViewEmpleadosDesktop,
+    ViewEmpleadosMobile
+  },
   props: {
     employees: { type: Array, default: () => [] },
     areas: { type: Array, default: () => [] },
@@ -31,7 +39,8 @@ export default {
     sucursalId: { type: [Number, String, null], default: 1 }
   },
   emits: ['refresh', 'toast'],
-  setup(props, { emit }) {
+  setup(props, { emit, expose }) {
+    const { isDesktop } = useViewport();
     const searchQuery = ref('');
     const selectedBranchFilter = ref('all');
     const selectedArea = ref('all');
@@ -227,7 +236,6 @@ export default {
       return null;
     });
 
-    // Horario efectivo seleccionado para mostrar en el selector y en la vista de detalle
     const activePreviewSchedule = computed(() => {
       if (empForm.value.horario_mode === 'plantilla' && selectedTemplateSchedule.value) {
         return selectedTemplateSchedule.value;
@@ -390,29 +398,6 @@ export default {
     onMounted(() => window.addEventListener('click', handleGlobalClickEmpDropdowns));
     onUnmounted(() => window.removeEventListener('click', handleGlobalClickEmpDropdowns));
 
-    function setHorarioMode(mode) {
-      const prevMode = empForm.value.horario_mode;
-      empForm.value.horario_mode = mode;
-      if (mode === 'plantilla' && !empForm.value.horario_id && modalSchedules.value.length) {
-        empForm.value.horario_id = modalSchedules.value[0].id;
-      } else if (mode === 'personalizado' && prevMode !== 'personalizado') {
-        const sourceBlocks = prevMode === 'plantilla'
-          ? selectedTemplateSchedule.value?.bloques
-          : (selectedAreaInfo.value?.horario_bloques || defaultBranchSchedule.value?.bloques);
-        const sourceTol = prevMode === 'plantilla'
-          ? selectedTemplateSchedule.value?.tolerancia_min
-          : (selectedAreaInfo.value?.tolerancia_min ?? defaultBranchSchedule.value?.tolerancia_min);
-        if (!hasCustomBlocks.value || !empForm.value.horario_bloques.length) {
-          const cloned = cloneBlocks(sourceBlocks);
-          empForm.value.horario_bloques = cloned.length ? cloned : defaultEmployeeBlocks();
-          if (sourceTol !== undefined && sourceTol !== null) {
-            empForm.value.horario_tolerancia_min = Number(sourceTol);
-          }
-        }
-        hasCustomBlocks.value = true;
-      }
-    }
-
     function onEmpBranchChange() {
       isEmpAreaDropdownOpen.value = false;
       isEmpScheduleDropdownOpen.value = false;
@@ -431,7 +416,6 @@ export default {
       }
     }
 
-    // Modal Importar / Plantilla CSV
     const isCsvModalOpen = ref(false);
     const csvFileInputRef = ref(null);
     const selectedCsvFile = ref(null);
@@ -779,13 +763,15 @@ export default {
       }
     }
 
+    expose({ openEditByCode, openEditEmployee });
+
     return {
+      isDesktop,
       WEEK_DAYS,
       searchQuery,
       selectedBranchFilter,
       selectedArea,
       selectedStatusFilter,
-      SORT_OPTIONS,
       sortKey,
       sortDir,
       hasActiveFilters,
@@ -793,7 +779,6 @@ export default {
       toggleSortDir,
       sortIconClass,
       resetFilters,
-      filterAreaOptions,
       branchFilterOptions,
       areaFilterOptions,
       statusFilterOptions,
@@ -833,7 +818,6 @@ export default {
       setNewScheduleTolerance,
       toggleNewScheduleDefault,
       saveNewScheduleFromEmpModal,
-      setHorarioMode,
       onEmpBranchChange,
       openEditEmployee,
       openEditByCode,
@@ -853,207 +837,52 @@ export default {
     };
   },
   template: `
-    <div class="w-full flex-1 flex flex-col space-y-5 animate-in fade-in duration-150">
+    <div class="w-full flex flex-col flex-1 min-h-0">
+      <ViewEmpleadosDesktop
+        v-if="isDesktop"
+        v-model:search-query="searchQuery"
+        v-model:selected-branch-filter="selectedBranchFilter"
+        v-model:selected-area="selectedArea"
+        v-model:selected-status-filter="selectedStatusFilter"
+        v-model:sort-key="sortKey"
+        :employees="employees"
+        :filtered-employees="filteredEmployees"
+        :sort-dir="sortDir"
+        :has-active-filters="hasActiveFilters"
+        :branch-filter-options="branchFilterOptions"
+        :area-filter-options="areaFilterOptions"
+        :status-filter-options="statusFilterOptions"
+        :sort-select-options="sortSelectOptions"
+        :sort-icon-class="sortIconClass"
+        @toggle-sort="toggleSort"
+        @toggle-sort-dir="toggleSortDir"
+        @reset-filters="resetFilters"
+        @open-csv="openCsvModal"
+        @open-edit="openEditEmployee"
+      />
 
-      <!-- FILTERS & INFO -->
-      <div class="bg-white rounded-3xl p-4 border border-charcoal-200 shadow-sm flex flex-col gap-3">
-        <div class="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
-          <div class="relative flex-1 max-w-md">
-            <i class="ph ph-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-charcoal-400"></i>
-            <input
-              v-model="searchQuery"
-              type="text"
-              placeholder="Buscar por nombre, ID, CONTPAQi, área o puesto..."
-              class="w-full pl-10 pr-4 py-2 text-xs bg-offwhite border border-charcoal-200 rounded-full focus:outline-none focus:ring-2 focus:ring-charcoal-900">
-          </div>
+      <ViewEmpleadosMobile
+        v-else
+        v-model:search-query="searchQuery"
+        v-model:selected-branch-filter="selectedBranchFilter"
+        v-model:selected-area="selectedArea"
+        v-model:selected-status-filter="selectedStatusFilter"
+        v-model:sort-key="sortKey"
+        :employees="employees"
+        :filtered-employees="filteredEmployees"
+        :sort-dir="sortDir"
+        :has-active-filters="hasActiveFilters"
+        :branch-filter-options="branchFilterOptions"
+        :area-filter-options="areaFilterOptions"
+        :status-filter-options="statusFilterOptions"
+        :sort-select-options="sortSelectOptions"
+        @toggle-sort-dir="toggleSortDir"
+        @reset-filters="resetFilters"
+        @open-csv="openCsvModal"
+        @open-edit="openEditEmployee"
+      />
 
-          <div class="flex items-center gap-2 flex-wrap">
-            <HeaderSelect
-              v-model="selectedBranchFilter"
-              :options="branchFilterOptions"
-              icon="ph-map-pin"
-              ariaLabel="Filtrar por sucursal base"
-              menuWidth="w-64"
-              compact
-            />
-            <HeaderSelect
-              v-model="selectedArea"
-              :options="areaFilterOptions"
-              icon="ph-stack"
-              ariaLabel="Filtrar por área"
-              menuWidth="w-60"
-              compact
-            />
-            <HeaderSelect
-              v-model="selectedStatusFilter"
-              :options="statusFilterOptions"
-              icon="ph-funnel"
-              ariaLabel="Filtrar por estado de registro"
-              menuWidth="w-64"
-              compact
-            />
-
-            <div class="flex items-center gap-1.5">
-              <HeaderSelect
-                v-model="sortKey"
-                :options="sortSelectOptions"
-                icon="ph-arrows-down-up"
-                prefix="Orden:"
-                ariaLabel="Ordenar catálogo por"
-                align="right"
-                menuWidth="w-60"
-                compact
-              />
-              <button
-                type="button"
-                @click="toggleSortDir"
-                :title="sortDir === 'asc' ? 'Orden ascendente (clic para descendente)' : 'Orden descendente (clic para ascendente)'"
-                class="h-9 px-3 rounded-2xl border border-charcoal-200 hover:border-charcoal-300 bg-white hover:bg-charcoal-50 text-xs font-bold text-charcoal-800 inline-flex items-center gap-1.5 cursor-pointer transition-all shadow-xs">
-                <i :class="['ph text-sm text-charcoal-600', sortDir === 'asc' ? 'ph-sort-ascending' : 'ph-sort-descending']"></i>
-                <span>{{ sortDir === 'asc' ? 'Asc' : 'Desc' }}</span>
-              </button>
-            </div>
-
-            <button
-              v-if="hasActiveFilters"
-              type="button"
-              @click="resetFilters"
-              class="h-9 px-3 rounded-2xl border border-charcoal-200 bg-offwhite hover:bg-charcoal-100 text-charcoal-600 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors">
-              <i class="ph ph-arrow-counter-clockwise text-sm"></i>
-              <span>Limpiar</span>
-            </button>
-
-            <button
-              type="button"
-              @click="openCsvModal"
-              class="h-9 px-4 rounded-2xl bg-[#18181B] hover:bg-black text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs">
-              <i class="ph ph-file-csv text-sm"></i>
-              <span>Importar / Plantilla CSV</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- EMPLOYEES TABLE / EMPTY STATE -->
-      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm overflow-hidden flex-1 flex flex-col">
-        <div v-if="!filteredEmployees.length" class="flex-1 flex flex-col items-center justify-center p-10 text-center min-h-[280px]">
-          <i class="ph ph-users-three text-5xl text-charcoal-300 mb-3"></i>
-          <p class="text-sm font-bold text-charcoal-800">
-            {{ employees.length === 0 ? 'Sin colaboradores registrados en esta empresa' : 'No hay colaboradores que coincidan con el filtro' }}
-          </p>
-          <p class="text-[11px] text-charcoal-400 mt-1 max-w-sm">
-            {{ employees.length === 0 ? 'Los colaboradores se registrarán automáticamente como "Empleado #ID" al realizar su primera checada en cualquier reloj de la empresa.' : 'Prueba ajustando el texto de búsqueda, sucursal base, área o estado seleccionado.' }}
-          </p>
-        </div>
-
-        <div v-else class="overflow-x-auto">
-          <table class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
-                <th @click="toggleSort('codigo_empleado')" class="py-3.5 px-6 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">ID Reloj <i :class="['ph text-xs', sortIconClass('codigo_empleado')]"></i></span>
-                </th>
-                <th @click="toggleSort('nombre')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Colaborador <i :class="['ph text-xs', sortIconClass('nombre')]"></i></span>
-                </th>
-                <th @click="toggleSort('area_nombre')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Área y Horario <i :class="['ph text-xs', sortIconClass('area_nombre')]"></i></span>
-                </th>
-                <th @click="toggleSort('tiene_huella')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Huella (Reloj Local) <i :class="['ph text-xs', sortIconClass('tiene_huella')]"></i></span>
-                </th>
-                <th @click="toggleSort('tiene_rostro')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Rostro (Reloj Local) <i :class="['ph text-xs', sortIconClass('tiene_rostro')]"></i></span>
-                </th>
-                <th @click="toggleSort('sucursal_base_nombre')" class="py-3.5 px-4 cursor-pointer hover:text-charcoal-700 transition-colors">
-                  <span class="inline-flex items-center gap-1">Sucursal Base <i :class="['ph text-xs', sortIconClass('sucursal_base_nombre')]"></i></span>
-                </th>
-                <th class="py-3.5 px-6 text-right">Gestión RH</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-charcoal-100 text-xs">
-              <tr v-for="emp in filteredEmployees" :key="emp.codigo_empleado" class="hover:bg-charcoal-50/70 transition-colors">
-                <td class="py-4 px-6 mono-code font-black text-sm text-charcoal-900">
-                  <div>#{{ emp.codigo_empleado }}</div>
-                  <div v-if="emp.codigo_contpaqi" class="text-[10px] font-medium text-charcoal-400 mt-0.5">
-                    CONTPAQi: {{ emp.codigo_contpaqi }}
-                  </div>
-                </td>
-                <td class="py-4 px-4">
-                  <div class="flex items-center gap-3">
-                    <div class="w-9 h-9 rounded-full bg-charcoal-100 text-charcoal-700 flex items-center justify-center text-xs font-bold shrink-0">
-                      {{ (emp.nombre || 'E').slice(0, 2).toUpperCase() }}
-                    </div>
-                    <div>
-                      <div class="flex items-center gap-2 flex-wrap">
-                        <span class="font-bold text-charcoal-900 text-sm">{{ emp.nombre }}</span>
-                        <span
-                          v-if="emp.sin_nombre"
-                          class="text-[11px] font-medium text-charcoal-400">
-                          Sin nombre asignado
-                        </span>
-                      </div>
-                      <div class="text-[11px] text-charcoal-500">{{ emp.puesto }}</div>
-                    </div>
-                  </div>
-                </td>
-                <td class="py-4 px-4">
-                  <div class="font-semibold text-charcoal-900">{{ emp.area_nombre }}</div>
-                  <div v-if="emp.horario_origen === 'PERSONALIZADO'" class="mt-0.5 flex items-center gap-1.5 flex-wrap">
-                    <span class="px-1.5 py-0.5 rounded bg-[#18181B] text-white text-[9px] font-bold uppercase tracking-wider">Personalizado</span>
-                    <span class="text-[11px] text-charcoal-600 mono-code">{{ emp.horario_es_mixto ? 'Mixto' : (emp.horario_resumen || emp.turno) }}</span>
-                  </div>
-                  <div v-else-if="emp.horario_origen === 'ASIGNADO'" class="mt-0.5 flex items-center gap-1.5 flex-wrap">
-                    <span class="px-1.5 py-0.5 rounded bg-charcoal-100 text-charcoal-800 text-[9px] font-bold uppercase tracking-wider">{{ emp.horario_nombre }}</span>
-                    <span class="text-[11px] text-charcoal-500 mono-code">{{ emp.horario_es_mixto ? 'Mixto' : emp.horario_resumen }}</span>
-                  </div>
-                  <div v-else-if="emp.horario_origen === 'DEFAULT'" class="text-[11px] text-charcoal-400 mt-0.5">
-                    Por defecto · <span class="mono-code">{{ emp.horario_es_mixto ? 'Mixto' : (emp.horario_resumen || emp.turno) }}</span>
-                  </div>
-                  <div v-else class="text-[11px] text-charcoal-400 mt-0.5">
-                    Heredado · <span class="mono-code">{{ emp.horario_es_mixto ? 'Mixto' : (emp.horario_resumen || emp.turno) }}</span>
-                  </div>
-                </td>
-                <td class="py-4 px-4">
-                  <span v-if="emp.tiene_huella" class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-charcoal-900">
-                    <i class="ph ph-fingerprint text-sm"></i> ACTIVA EN RELOJ
-                  </span>
-                  <span v-else class="inline-flex items-center gap-1.5 text-[11px] font-medium text-charcoal-400">
-                    SIN REGISTRO
-                  </span>
-                </td>
-                <td class="py-4 px-4">
-                  <span v-if="emp.tiene_rostro" class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-charcoal-900">
-                    <i class="ph ph-scan-smiley text-sm"></i> ACTIVO EN RELOJ
-                  </span>
-                  <span v-else class="inline-flex items-center gap-1.5 text-[11px] font-medium text-charcoal-400">
-                    SIN REGISTRO
-                  </span>
-                </td>
-                <td class="py-4 px-4">
-                  <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-charcoal-100 text-charcoal-800 text-[11px] font-bold">
-                    <i class="ph ph-map-pin text-xs text-charcoal-500"></i>
-                    <span>{{ emp.sucursal_base_nombre || 'Sin asignar' }}</span>
-                  </div>
-                  <div class="mono-code text-[10px] text-charcoal-400 mt-1">
-                    Alta: {{ emp.reloj_asignado || 'Terminal' }}
-                  </div>
-                </td>
-                <td class="py-4 px-6 text-right">
-                  <button
-                    type="button"
-                    @click="openEditEmployee(emp)"
-                    class="px-3.5 py-1.5 rounded-full bg-[#18181B] hover:bg-black text-white text-[11px] font-semibold transition-colors cursor-pointer">
-                    <i class="ph ph-pencil-simple"></i> Editar Datos / Nombre
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- MODAL UNIFICADO: EDICIÓN DE COLABORADOR <-> CREACIÓN DE HORARIO (SE CONVIERTE EN EL MISMO MODAL AL PULSAR +) -->
+      <!-- MODAL UNIFICADO: EDICIÓN DE COLABORADOR <-> CREACIÓN DE HORARIO -->
       <ModalBase
         v-if="isEmpModalOpen"
         :title="isCreatingScheduleInEmpModal
@@ -1078,13 +907,13 @@ export default {
             type="button"
             :disabled="isDeleting || isSaving"
             @click="deleteEmployee"
-            class="px-4 py-2.5 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50">
+            class="min-h-[44px] sm:min-h-0 w-full sm:w-auto px-4 py-2.5 rounded-full border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50">
             <i :class="['ph text-sm', isDeleting ? 'ph-spinner animate-spin' : 'ph-trash']"></i>
             <span>{{ isDeleting ? 'Eliminando...' : 'Eliminar colaborador' }}</span>
           </button>
         </template>
 
-        <!-- VISTA 1: MODAL DEL COLABORADOR (MISMO COMPORTAMIENTO QUE EL MODAL DE ÁREA) -->
+        <!-- VISTA 1: MODAL DEL COLABORADOR -->
         <div v-if="!isCreatingScheduleInEmpModal" key="emp-view" class="space-y-4 text-xs animate-in fade-in duration-150">
 
           <!-- Fila 1: ID en Reloj + Nombre Completo + Código CONTPAQi + Sucursal Base -->
@@ -1095,7 +924,7 @@ export default {
                 v-model="empForm.codigo_empleado"
                 type="text"
                 readonly
-                class="w-full h-10 px-3 rounded-xl border border-charcoal-200 mono-code font-bold bg-charcoal-100 text-charcoal-500 cursor-not-allowed focus:outline-none">
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3 rounded-xl border border-charcoal-200 mono-code font-bold bg-charcoal-100 text-charcoal-500 cursor-not-allowed focus:outline-none">
             </div>
             <div class="sm:col-span-4">
               <label class="block font-bold text-charcoal-800 mb-1.5">Nombre Completo</label>
@@ -1103,7 +932,7 @@ export default {
                 v-model="empForm.nombre"
                 type="text"
                 :placeholder="'Empleado #' + empForm.codigo_empleado"
-                class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
             <div class="sm:col-span-3">
               <label class="block font-bold text-charcoal-800 mb-1.5">Código CONTPAQi</label>
@@ -1112,29 +941,28 @@ export default {
                 type="text"
                 maxlength="7"
                 :placeholder="'Por defecto ' + empForm.codigo_empleado"
-                class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
             <div class="sm:col-span-3">
               <label class="block font-bold text-charcoal-800 mb-1.5">Sucursal Base</label>
               <select
                 v-model="empForm.sucursal_id"
                 @change="onEmpBranchChange"
-                class="w-full h-10 px-3 rounded-xl border border-charcoal-200 bg-white font-bold text-charcoal-900 focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3 rounded-xl border border-charcoal-200 bg-white font-bold text-charcoal-900 focus:outline-none focus:ring-2 focus:ring-charcoal-900">
                 <option v-for="b in branches" :key="b.id" :value="b.id">{{ b.nombre }}</option>
               </select>
             </div>
           </div>
 
-          <!-- Fila 2: Área / Departamento (Selector propio) + Puesto / Cargo + Horario (Selector propio + Vista + [+]) -->
+          <!-- Fila 2: Área + Puesto + Horario -->
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-4 items-start">
 
-            <!-- Selector Propio de Área / Departamento -->
             <div class="sm:col-span-4 relative" data-emp-area-dropdown>
               <label class="block font-bold text-charcoal-800 mb-1.5">Área / Departamento</label>
               <button
                 type="button"
                 @click="toggleEmpAreaDropdown($event)"
-                class="w-full h-10 px-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2"
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2"
                 :class="isEmpAreaDropdownOpen
                   ? 'bg-charcoal-50 border-charcoal-900 ring-2 ring-charcoal-900/10'
                   : 'bg-white hover:bg-charcoal-50 border-charcoal-200 hover:border-charcoal-300'">
@@ -1159,7 +987,7 @@ export default {
                     :key="a.id"
                     type="button"
                     @click="selectEmpArea(a.nombre, $event)"
-                    class="w-full text-left px-3 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
+                    class="w-full min-h-[44px] sm:min-h-0 text-left px-3 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
                     :class="empForm.area_nombre === a.nombre
                       ? 'bg-[#18181B] text-white'
                       : 'hover:bg-charcoal-50 text-charcoal-800'">
@@ -1177,26 +1005,23 @@ export default {
               </div>
             </div>
 
-            <!-- Puesto / Cargo -->
             <div class="sm:col-span-3">
               <label class="block font-bold text-charcoal-800 mb-1.5">Puesto / Cargo</label>
               <input
                 v-model="empForm.puesto"
                 type="text"
                 placeholder="Ej: Supervisor"
-                class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
-            <!-- Selector Propio de Horario + Botón Vista [ph-eye] + Botón Crear [+] -->
             <div class="sm:col-span-5">
               <label class="block font-bold text-charcoal-800 mb-1.5">Horario del Colaborador</label>
               <div class="flex items-center gap-2">
-                <!-- Selector propio de horario -->
                 <div class="relative flex-1 min-w-0" data-emp-schedule-dropdown>
                   <button
                     type="button"
                     @click="toggleEmpScheduleDropdown($event)"
-                    class="w-full h-10 px-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2"
+                    class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-10 px-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2"
                     :class="isEmpScheduleDropdownOpen
                       ? 'bg-charcoal-50 border-charcoal-900 ring-2 ring-charcoal-900/10'
                       : 'bg-white hover:bg-charcoal-50 border-charcoal-200 hover:border-charcoal-300'">
@@ -1215,17 +1040,15 @@ export default {
                       :class="{ 'rotate-180 text-charcoal-900': isEmpScheduleDropdownOpen }"></i>
                   </button>
 
-                  <!-- Panel Desplegable Propio de Horarios -->
                   <div
                     v-if="isEmpScheduleDropdownOpen"
                     @click.stop
                     class="absolute left-0 right-0 top-full mt-1.5 bg-white rounded-2xl border border-charcoal-200 shadow-2xl overflow-hidden z-50 flex flex-col">
                     <div class="p-1.5 max-h-56 overflow-y-auto space-y-1">
-                      <!-- Opción 1: Heredar del Área -->
                       <button
                         type="button"
                         @click="selectInheritAreaSchedule($event)"
-                        class="w-full text-left px-3 py-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
+                        class="w-full min-h-[44px] sm:min-h-0 text-left px-3 py-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
                         :class="empForm.horario_mode === 'area'
                           ? 'bg-[#18181B] text-white'
                           : 'hover:bg-charcoal-50 text-charcoal-800'">
@@ -1253,13 +1076,12 @@ export default {
 
                       <div class="border-t border-charcoal-100 my-1"></div>
 
-                      <!-- Opciones del Catálogo de Horarios de la Sucursal -->
                       <button
                         v-for="s in modalSchedules"
                         :key="s.id"
                         type="button"
                         @click="selectEmpTemplateSchedule(s, $event)"
-                        class="w-full text-left px-3 py-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
+                        class="w-full min-h-[44px] sm:min-h-0 text-left px-3 py-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
                         :class="(empForm.horario_mode === 'plantilla' && Number(empForm.horario_id) === Number(s.id))
                           ? 'bg-[#18181B] text-white'
                           : 'hover:bg-charcoal-50 text-charcoal-800'">
@@ -1288,24 +1110,22 @@ export default {
                   </div>
                 </div>
 
-                <!-- Botón de Vista [ph-eye]: Ver detalle del horario seleccionado -->
                 <button
                   type="button"
                   @click="toggleScheduleDetailView($event)"
                   :title="isScheduleDetailVisible ? 'Ocultar detalle del horario' : 'Ver detalle del horario seleccionado'"
-                  class="w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                  class="min-w-[44px] min-h-[44px] w-11 h-11 sm:min-w-0 sm:min-h-0 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                   :class="isScheduleDetailVisible
                     ? 'bg-charcoal-900 text-white border-charcoal-900'
                     : 'bg-white hover:bg-charcoal-100 text-charcoal-700 border-charcoal-200'">
                   <i :class="['ph text-base', isScheduleDetailVisible ? 'ph-eye-slash' : 'ph-eye']"></i>
                 </button>
 
-                <!-- Botón [+] a un lado: convierte este mismo modal en el creador de horario -->
                 <button
                   type="button"
                   @click="openCreateScheduleInEmpModal($event)"
                   title="Crear nuevo horario"
-                  class="w-10 h-10 rounded-xl bg-[#18181B] hover:bg-black text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors shadow-2xs">
+                  class="min-w-[44px] min-h-[44px] w-11 h-11 sm:min-w-0 sm:min-h-0 sm:w-10 sm:h-10 rounded-xl bg-[#18181B] hover:bg-black text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors shadow-2xs">
                   <i class="ph ph-plus text-base"></i>
                 </button>
               </div>
@@ -1315,7 +1135,6 @@ export default {
             </div>
           </div>
 
-          <!-- Panel Desplegable de Vista de Detalle del Horario Seleccionado (al pulsar el botón de vista) -->
           <div
             v-if="isScheduleDetailVisible && activePreviewSchedule"
             class="p-4 rounded-2xl bg-offwhite border border-charcoal-200 space-y-3 animate-in fade-in duration-150">
@@ -1372,10 +1191,9 @@ export default {
           </div>
         </div>
 
-        <!-- VISTA 2: MODAL DE CREACIÓN DE HORARIO (EL MISMO MODAL SE CONVIERTE AQUÍ AL PULSAR +) -->
+        <!-- VISTA 2: MODAL DE CREACIÓN DE HORARIO -->
         <div v-else key="emp-schedule-creator" class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch text-xs animate-in fade-in duration-150">
 
-          <!-- COLUMNA IZQUIERDA (4 cols): IDENTIFICACIÓN, TOLERANCIA Y COMIDA -->
           <div class="lg:col-span-4 flex flex-col gap-3.5">
             <div class="p-4 rounded-3xl bg-white border border-charcoal-200 space-y-3.5">
               <div class="flex items-center gap-3 pb-2.5 border-b border-charcoal-100">
@@ -1398,7 +1216,7 @@ export default {
                   v-model="newScheduleForm.nombre"
                   type="text"
                   placeholder="Ej: Mixto Partido Sistemas"
-                  class="w-full h-9 px-3.5 rounded-xl border border-charcoal-200 bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                  class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3.5 rounded-xl border border-charcoal-200 bg-white font-semibold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
               </div>
 
               <div>
@@ -1407,7 +1225,7 @@ export default {
                   v-model="newScheduleForm.descripcion"
                   type="text"
                   placeholder="Ej: L-M-V partido 8-11 y 15-18, M-J tarde"
-                  class="w-full h-9 px-3.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                  class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-9 px-3.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
               </div>
 
               <div class="pt-2.5 border-t border-charcoal-100 flex items-center justify-between gap-2">
@@ -1429,7 +1247,6 @@ export default {
               </div>
             </div>
 
-            <!-- Slider único de Tolerancia de Entrada -->
             <div class="p-4 rounded-3xl bg-white border border-charcoal-200 space-y-3">
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-3">
@@ -1461,7 +1278,7 @@ export default {
                   :style="{
                     background: 'linear-gradient(to right, #18181B 0%, #18181B ' + Math.min(100, Math.round((Number(newScheduleForm.tolerancia_min || 0) / 60) * 100)) + '%, #E4E4E7 ' + Math.min(100, Math.round((Number(newScheduleForm.tolerancia_min || 0) / 60) * 100)) + '%, #E4E4E7 100%)'
                   }"
-                  class="w-full h-2 rounded-full appearance-none cursor-pointer accent-[#18181B]" />
+                  class="w-full h-2.5 sm:h-2 rounded-full appearance-none cursor-pointer accent-[#18181B]" />
                 <div class="flex items-center justify-between text-[10px] mono-code font-semibold text-charcoal-400">
                   <span>0 min</span>
                   <span>15 min</span>
@@ -1472,7 +1289,6 @@ export default {
               </div>
             </div>
 
-            <!-- Tarjeta Configurable: Horario de Comida -->
             <div class="p-4 rounded-3xl bg-white border border-charcoal-200">
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-3 min-w-0">
@@ -1515,14 +1331,14 @@ export default {
                       <button
                         type="button"
                         @click="newScheduleForm.comida_modo = 'duracion'"
-                        class="py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer"
+                        class="min-h-[40px] sm:min-h-0 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer"
                         :class="newScheduleForm.comida_modo === 'duracion' ? 'bg-white text-charcoal-900 shadow-2xs' : 'text-charcoal-600 hover:text-charcoal-900'">
                         Por tiempo (min)
                       </button>
                       <button
                         type="button"
                         @click="newScheduleForm.comida_modo = 'bloque'"
-                        class="py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer"
+                        class="min-h-[40px] sm:min-h-0 py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer"
                         :class="newScheduleForm.comida_modo === 'bloque' ? 'bg-white text-charcoal-900 shadow-2xs' : 'text-charcoal-600 hover:text-charcoal-900'">
                         Bloque horario
                       </button>
@@ -1540,7 +1356,7 @@ export default {
                             :key="'emp-lunch-p-' + preset"
                             type="button"
                             @click="setNewLunchDuration(preset)"
-                            class="py-1 rounded-lg text-[11px] mono-code font-bold border transition-colors cursor-pointer"
+                            class="min-h-[40px] sm:min-h-0 py-1 rounded-lg text-[11px] mono-code font-bold border transition-colors cursor-pointer"
                             :class="Number(newScheduleForm.comida_duracion_min) === preset
                               ? 'bg-[#18181B] text-white border-[#18181B]'
                               : 'bg-white hover:bg-charcoal-50 text-charcoal-700 border-charcoal-200'">
@@ -1554,7 +1370,7 @@ export default {
                           step="5"
                           :value="newScheduleForm.comida_duracion_min"
                           @input="setNewLunchDuration($event.target.value)"
-                          class="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#18181B] bg-charcoal-200" />
+                          class="w-full h-2 sm:h-1.5 rounded-full appearance-none cursor-pointer accent-[#18181B] bg-charcoal-200" />
                       </div>
 
                       <div v-else key="emp-lunch-blk" class="space-y-2">
@@ -1564,14 +1380,14 @@ export default {
                             <input
                               v-model="newScheduleForm.comida_inicio"
                               type="time"
-                              class="w-full h-8 px-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
+                              class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-8 px-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
                           </div>
                           <div>
                             <label class="block text-[10px] font-bold uppercase tracking-wider text-charcoal-400 mb-1">Fin</label>
                             <input
                               v-model="newScheduleForm.comida_fin"
                               type="time"
-                              class="w-full h-8 px-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
+                              class="w-full min-h-[44px] sm:min-h-0 h-11 sm:h-8 px-2.5 rounded-xl border border-charcoal-200 bg-white mono-code font-bold text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
                           </div>
                         </div>
                         <div class="flex items-center justify-between text-[11px]">
@@ -1597,7 +1413,7 @@ export default {
                         step="1"
                         :value="newScheduleForm.comida_tolerancia_min"
                         @input="setNewLunchTolerance($event.target.value)"
-                        class="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#18181B] bg-charcoal-200" />
+                        class="w-full h-2 sm:h-1.5 rounded-full appearance-none cursor-pointer accent-[#18181B] bg-charcoal-200" />
                     </div>
                   </div>
                 </div>
@@ -1605,7 +1421,6 @@ export default {
             </div>
           </div>
 
-          <!-- COLUMNA DERECHA (8 cols): MATRIZ SEMANAL EXTENDIDA A TODO EL ALTO -->
           <div class="lg:col-span-8 flex flex-col">
             <ScheduleBlocksEditor v-model="newScheduleForm.bloques" />
           </div>
@@ -1613,7 +1428,7 @@ export default {
         </div>
       </ModalBase>
 
-      <!-- MODAL: IMPORTAR / PLANTILLA CSV (DISTRIBUCIÓN HORIZONTAL 2 COLUMNAS) -->
+      <!-- MODAL: IMPORTAR / PLANTILLA CSV -->
       <ModalBase
         v-if="isCsvModalOpen"
         title="Importar / Actualizar Catálogo por CSV"
@@ -1625,8 +1440,7 @@ export default {
 
         <div class="space-y-4 text-xs">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
-            <!-- Paso 1: Descargar plantilla pre-llenada -->
-            <div class="p-5 rounded-3xl bg-offwhite border border-charcoal-200 flex flex-col justify-between space-y-4">
+            <div class="p-4 sm:p-5 rounded-3xl bg-offwhite border border-charcoal-200 flex flex-col justify-between space-y-4">
               <div class="flex items-start gap-3">
                 <span class="w-6 h-6 rounded-full bg-[#18181B] text-white text-[11px] font-bold flex items-center justify-center shrink-0">1</span>
                 <div class="space-y-1.5">
@@ -1640,14 +1454,13 @@ export default {
                 type="button"
                 :disabled="isDownloadingTemplate"
                 @click="downloadTemplateCsv"
-                class="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-charcoal-100 border border-charcoal-300 text-charcoal-900 font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors">
+                class="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-white hover:bg-charcoal-100 border border-charcoal-300 text-charcoal-900 font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors">
                 <i :class="['ph text-base', isDownloadingTemplate ? 'ph-spinner animate-spin' : 'ph-download-simple']"></i>
                 <span>{{ isDownloadingTemplate ? 'Generando plantilla...' : '1. Descargar Plantilla Actual (.csv)' }}</span>
               </button>
             </div>
 
-            <!-- Paso 2: Subir y actualizar -->
-            <div class="p-5 rounded-3xl bg-white border border-charcoal-200 flex flex-col justify-between space-y-4">
+            <div class="p-4 sm:p-5 rounded-3xl bg-white border border-charcoal-200 flex flex-col justify-between space-y-4">
               <div class="space-y-3">
                 <div class="flex items-start gap-3">
                   <span class="w-6 h-6 rounded-full bg-[#18181B] text-white text-[11px] font-bold flex items-center justify-center shrink-0">2</span>
@@ -1664,7 +1477,7 @@ export default {
                   type="file"
                   accept=".csv,text/csv"
                   @change="onCsvFileChange"
-                  class="w-full text-xs text-charcoal-700 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold file:bg-charcoal-100 file:text-charcoal-800 hover:file:bg-charcoal-200 cursor-pointer border border-charcoal-200 rounded-xl p-1.5 bg-offwhite"
+                  class="w-full min-h-[44px] text-xs text-charcoal-700 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold file:bg-charcoal-100 file:text-charcoal-800 hover:file:bg-charcoal-200 cursor-pointer border border-charcoal-200 rounded-xl p-1.5 bg-offwhite"
                 />
               </div>
 
@@ -1672,20 +1485,18 @@ export default {
                 type="button"
                 :disabled="isUploadingCsv || !selectedCsvFile"
                 @click="uploadCsvFile"
-                class="w-full py-2.5 px-4 rounded-xl bg-[#18181B] hover:bg-black text-white font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors">
+                class="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#18181B] hover:bg-black text-white font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors">
                 <i :class="['ph text-base', isUploadingCsv ? 'ph-spinner animate-spin' : 'ph-upload-simple']"></i>
                 <span>{{ isUploadingCsv ? 'Procesando archivo...' : '2. Subir y Actualizar Catálogo' }}</span>
               </button>
             </div>
           </div>
 
-          <!-- Error -->
           <div v-if="csvImportError" class="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2">
             <i class="ph ph-warning-circle text-base text-rose-600 shrink-0 mt-0.5"></i>
             <span class="font-medium">{{ csvImportError }}</span>
           </div>
 
-          <!-- Resumen de importación -->
           <div v-if="csvImportResult" class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-2">
             <div class="flex items-center gap-2 font-bold">
               <i class="ph ph-check-circle text-lg text-emerald-600"></i>
@@ -1708,7 +1519,6 @@ export default {
           </div>
         </div>
       </ModalBase>
-
     </div>
   `
 };
