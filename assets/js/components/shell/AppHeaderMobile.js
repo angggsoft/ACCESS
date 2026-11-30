@@ -220,13 +220,13 @@ export default {
 
       </header>
 
-      <!-- BARRA DE CONTEXTO OPERATIVO (EMPRESA · SUCURSAL · PERIODO) -->
-      <div v-if="!isAdminSaas" class="bg-white/95 border-b border-charcoal-200 px-3 sm:px-5 py-2">
+      <!-- PILL FLOTANTE DE CONTEXTO OPERATIVO (EMPRESA · SUCURSAL · PERIODO) -->
+      <div v-if="!isAdminSaas" class="w-full px-3 sm:px-5 pt-2.5 pb-1 pointer-events-none">
         <button
           type="button"
           @click="openSheet('context')"
           aria-label="Cambiar empresa, sucursal o periodo"
-          class="w-full min-h-[40px] px-3 py-1.5 rounded-2xl bg-offwhite hover:bg-charcoal-100/80 border border-charcoal-200/80 flex items-center justify-between gap-2 text-xs text-charcoal-900 active:scale-[0.99] transition-all cursor-pointer">
+          class="pointer-events-auto mx-auto max-w-md w-full min-h-[42px] px-3.5 py-1.5 rounded-full bg-white hover:bg-charcoal-50 border border-charcoal-200 shadow-[0_8px_24px_rgba(15,23,42,0.08),0_1px_3px_rgba(15,23,42,0.05)] flex items-center justify-between gap-2 text-xs text-charcoal-900 active:scale-[0.98] transition-all cursor-pointer">
           <span class="flex items-center gap-2 min-w-0">
             <i class="ph ph-buildings text-base text-charcoal-700 shrink-0"></i>
             <span class="font-bold truncate">{{ companyName || 'Sin empresa' }}</span>
@@ -235,7 +235,7 @@ export default {
           <span class="flex items-center gap-1.5 shrink-0">
             <span
               v-if="activeModule !== 'reportes'"
-              class="px-2 py-0.5 rounded-full bg-white border border-charcoal-200 text-charcoal-700 text-[10px] mono-code font-bold">
+              class="px-2 py-0.5 rounded-full bg-charcoal-100 text-charcoal-700 text-[10px] mono-code font-bold">
               {{ activePeriodShort }}
             </span>
             <i class="ph ph-caret-down text-[11px] text-charcoal-400"></i>
@@ -243,14 +243,14 @@ export default {
         </button>
       </div>
 
-      <!-- SHEET 1: CONTEXTO OPERATIVO (EMPRESA, SUCURSAL Y PERIODO) -->
+      <!-- MODAL 1: CONTEXTO OPERATIVO (EMPRESA, SUCURSAL Y PERIODO) -->
       <Teleport to="body">
         <div
           v-if="activeSheet === 'context'"
-          class="fixed inset-0 z-[70] bg-transparent flex items-end sm:items-center justify-center p-0 sm:p-6 modal-backdrop-anim"
+          class="fixed inset-0 z-[70] bg-black/30 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 modal-backdrop-anim"
           @click.self="closeSheet">
 
-          <div class="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl border border-charcoal-200 shadow-2xl overflow-hidden flex flex-col max-h-[88dvh] modal-card-anim">
+          <div class="bg-white w-full max-w-lg rounded-3xl border border-charcoal-200 shadow-2xl overflow-hidden flex flex-col max-h-[85dvh] modal-card-anim">
             <div class="px-5 py-4 border-b border-charcoal-100 flex items-center justify-between shrink-0">
               <div>
                 <h3 class="text-base font-bold text-charcoal-900 tracking-tight">Contexto Operativo</h3>

@@ -830,23 +830,29 @@ const App = {
         <!-- Floating Real-Time Notification Toast -->
         <div
           v-if="toast.visible"
-          class="fixed z-50 bg-white text-charcoal-900 rounded-2xl pl-4 pr-3 py-3.5 shadow-md border border-charcoal-200 flex items-start gap-3 modal-card-anim"
-          :class="isMobile ? 'left-3 right-3 bottom-20 w-auto' : 'bottom-6 right-6 w-[22rem] max-w-[calc(100vw-3rem)]'">
-          <span class="w-5 flex items-center justify-center shrink-0 mt-0.5">
+          class="fixed z-50 bg-white text-charcoal-900 border border-charcoal-200 modal-card-anim flex items-start"
+          :class="isMobile
+            ? 'left-3 right-3 top-[calc(0.5rem+env(safe-area-inset-top))] w-auto rounded-full pl-3.5 pr-2 py-2 gap-2.5 items-center shadow-lg'
+            : 'bottom-6 right-6 w-[22rem] max-w-[calc(100vw-3rem)] rounded-2xl pl-4 pr-3 py-3.5 gap-3 shadow-md'">
+          <span class="w-5 flex items-center justify-center shrink-0" :class="isMobile ? '' : 'mt-0.5'">
             <i
               :class="['ph text-lg', toast.type === 'rebote' ? 'ph-warning-circle text-rose-600' : (toast.type === 'info' ? 'ph-check-circle text-charcoal-400' : 'ph-fingerprint text-charcoal-400')]"></i>
           </span>
           <div class="flex-1 min-w-0">
-            <p class="text-sm font-semibold text-charcoal-900 leading-snug">{{ toast.title }}</p>
-            <p v-if="toast.subtitle" class="text-xs text-charcoal-500 mono-code mt-0.5 leading-relaxed">{{ toast.subtitle }}</p>
-            <p class="text-[10px] text-charcoal-400 mono-code mt-1 uppercase tracking-wider">
-              {{ toast.badge }}<span v-if="activeBranch && activeBranch.nombre"> · {{ activeBranch.nombre }}</span>
-            </p>
+            <p class="text-sm font-semibold text-charcoal-900 leading-snug" :class="isMobile ? 'truncate' : ''">{{ toast.title }}</p>
+            <template v-if="!isMobile">
+              <p v-if="toast.subtitle" class="text-xs text-charcoal-500 mono-code mt-0.5 leading-relaxed">{{ toast.subtitle }}</p>
+              <p class="text-[10px] text-charcoal-400 mono-code mt-1 uppercase tracking-wider">
+                {{ toast.badge }}<span v-if="activeBranch && activeBranch.nombre"> · {{ activeBranch.nombre }}</span>
+              </p>
+            </template>
           </div>
           <button
             type="button"
             @click="toast.visible = false"
-            class="text-charcoal-400 hover:text-charcoal-900 p-1 rounded-lg transition-colors cursor-pointer">
+            aria-label="Cerrar aviso"
+            class="text-charcoal-400 hover:text-charcoal-900 rounded-full transition-colors cursor-pointer flex items-center justify-center shrink-0"
+            :class="isMobile ? 'w-8 h-8' : 'p-1'">
             <i class="ph ph-x text-sm"></i>
           </button>
         </div>
