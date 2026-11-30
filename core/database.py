@@ -1910,6 +1910,381 @@ def user_has_company_access(user_id: int, empresa_id: int) -> Optional[str]:
     return row["rol_empresa"] if row else None
 
 
+def is_company_owner(user_id: int, empresa_id: int) -> bool:
+    """Verifica estrictamente si el usuario es el administrador/creador (OWNER) de la empresa."""
+    conn = get_conn()
+    row = conn.execute("""
+        SELECT e.owner_user_id, eu.rol_empresa
+        FROM empresas e
+        LEFT JOIN empresa_usuarios eu ON eu.empresa_id = e.id AND eu.user_id = ?
+        WHERE e.id = ?
+    """, (user_id, empresa_id)).fetchone()
+    conn.close()
+    if not row:
+        return False
+    return (
+        int(row["owner_user_id"] or 0) == int(user_id)
+        or (row["rol_empresa"] or "").upper() == "OWNER"
+    )
+
+
+def verify_user_password_by_id(user_id: int, password: str) -> bool:
+    """Verifica la contraseña actual de un usuario del sistema a partir de su ID."""
+    if not password:
+        return False
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT password_hash FROM usuarios_sistema WHERE id = ? AND COALESCE(activo, 1) = 1",
+        (user_id,)
+    ).fetchone()
+    conn.close()
+    if not row:
+        return False
+    return verify_password(password, row["password_hash"])
+
+
+def get_clock_security_context(device_id: int) -> Optional[Dict[str, Any]]:
+    """
+    Obtiene el reloj, su empresa, el conteo real de checadas en BD y los datos
+    del administrador propietario (OWNER) de la empresa.
+    """
+    conn = get_conn()
+    clk = conn.execute("""
+        SELECT r.id, r.nombre, r.serie, r.marca, r.empresa_id, r.sucursal_id,
+               e.nombre AS empresa_nombre, e.owner_user_id,
+               u.id AS owner_id, u.nombre AS owner_nombre, u.email AS owner_email
+        FROM relojes r
+        JOIN empresas e ON e.id = r.empresa_id
+        LEFT JOIN usuarios_sistema u ON u.id = e.owner_user_id
+        WHERE r.id = ?
+    """, (device_id,)).fetchone()
+    if not clk:
+        conn.close()
+        return None
+    cnt_row = conn.execute(
+        "SELECT COUNT(*) AS c FROM checadas WHERE reloj_id = ?",
+        (device_id,)
+    ).fetchone()
+    records_count = int(cnt_row["c"] or 0) if cnt_row else 0
+    conn.close()
+    return {
+        "id": int(clk["id"]),
+        "nombre": clk["nombre"] or f"Reloj #{device_id}",
+        "serie": clk["serie"] or "",
+        "marca": (clk["marca"] or "HIKVISION").upper(),
+        "empresa_id": int(clk["empresa_id"]),
+        "sucursal_id": int(clk["sucursal_id"] or 0),
+        "empresa_nombre": clk["empresa_nombre"] or "",
+        "owner_user_id": int(clk["owner_user_id"] or clk["owner_id"] or 0),
+        "owner_nombre": clk["owner_nombre"] or "Administrador",
+        "owner_email": (clk["owner_email"] or "").strip(),
+        "records_count": records_count
+    }
+
+
+def create_clock_action_verification_code(
+    user_id: int,
+    device_id: int,
+    action: str,
+    expires_minutes: int = 10,
+    cooldown_seconds: int = 45
+) -> Dict[str, Any]:
+    """
+    Genera un código de verificación de 6 dígitos enviado únicamente al correo del
+    administrador (OWNER) de la empresa para autorizar el reinicio o eliminación
+    de un reloj con historial.
+    """
+    clean_action = (action or "").strip().upper()
+    if clean_action not in ("RESET_RECORDS", "DELETE_CLOCK"):
+        return {"ok": False, "status_code": 400, "error": "Acción de seguridad inválida."}
+
+    ctx = get_clock_security_context(device_id)
+    if not ctx:
+        return {"ok": False, "status_code": 404, "error": "Reloj no encontrado."}
+
+    if not is_company_owner(user_id, ctx["empresa_id"]):
+        return {
+            "ok": False,
+            "status_code": 403,
+            "error": "Solo el administrador propietario de la empresa puede realizar esta acción."
+        }
+
+    if ctx["records_count"] <= 0:
+        return {
+            "ok": False,
+            "status_code": 400,
+            "error": "Este reloj no tiene registros en su historial; no requiere código de verificación."
+        }
+
+    owner_id = ctx["owner_user_id"]
+    owner_email = ctx["owner_email"]
+    if not owner_id or not owner_email or "@" not in owner_email:
+        return {
+            "ok": False,
+            "status_code": 400,
+            "error": "La cuenta del administrador de la empresa no tiene un correo electrónico válido configurado."
+        }
+
+    purpose = f"CLOCK_{clean_action}:{device_id}"
+    now = datetime.datetime.now()
+    conn = get_conn()
+    cur = conn.cursor()
+
+    latest = cur.execute("""
+        SELECT id, created_at
+        FROM password_reset_codes
+        WHERE user_id = ? AND used = 0 AND COALESCE(purpose, 'PASSWORD_RESET') = ?
+        ORDER BY id DESC
+        LIMIT 1
+    """, (owner_id, purpose)).fetchone()
+    if latest and latest["created_at"] and cooldown_seconds > 0:
+        try:
+            created_dt = datetime.datetime.strptime(str(latest["created_at"])[:19], "%Y-%m-%d %H:%M:%S")
+            elapsed = (now - created_dt).total_seconds()
+            if 0 <= elapsed < cooldown_seconds:
+                remaining = int(cooldown_seconds - elapsed) + 1
+                conn.close()
+                return {
+                    "ok": False,
+                    "status_code": 429,
+                    "retry_after": remaining,
+                    "error": f"Espera {remaining} segundos antes de solicitar un nuevo código."
+                }
+        except Exception:
+            pass
+
+    cur.execute(
+        "UPDATE password_reset_codes SET used = 1 WHERE user_id = ? AND used = 0 AND COALESCE(purpose, 'PASSWORD_RESET') = ?",
+        (owner_id, purpose)
+    )
+    code = f"{secrets.randbelow(1000000):06d}"
+    expires_at = (now + datetime.timedelta(minutes=expires_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    cur.execute("""
+        INSERT INTO password_reset_codes (user_id, email, code_hash, attempts, max_attempts, used, expires_at, created_at, purpose)
+        VALUES (?, ?, ?, 0, 5, 0, ?, ?, ?)
+    """, (owner_id, owner_email, _hash_reset_code(owner_id, code), expires_at, now_str, purpose))
+    conn.commit()
+    conn.close()
+
+    return {
+        "ok": True,
+        "owner_user_id": owner_id,
+        "owner_nombre": ctx["owner_nombre"],
+        "email": owner_email,
+        "masked_email": mask_email(owner_email),
+        "clock_nombre": ctx["nombre"],
+        "empresa_nombre": ctx["empresa_nombre"],
+        "records_count": ctx["records_count"],
+        "code": code,
+        "expires_minutes": expires_minutes
+    }
+
+
+def verify_clock_action_verification_code(
+    owner_user_id: int,
+    device_id: int,
+    action: str,
+    code: str
+) -> Dict[str, Any]:
+    """Verifica y consume el código de 6 dígitos emitido para reiniciar o eliminar un reloj."""
+    clean_action = (action or "").strip().upper()
+    clean_code = re.sub(r"\s+", "", str(code or ""))
+    if not re.fullmatch(r"\d{6}", clean_code):
+        return {"ok": False, "error": "Ingresa el código de verificación de 6 dígitos enviado al correo del administrador."}
+
+    purpose = f"CLOCK_{clean_action}:{device_id}"
+    conn = get_conn()
+    cur = conn.cursor()
+    row = cur.execute("""
+        SELECT id, code_hash, attempts, max_attempts, expires_at
+        FROM password_reset_codes
+        WHERE user_id = ? AND used = 0 AND COALESCE(purpose, 'PASSWORD_RESET') = ?
+        ORDER BY id DESC
+        LIMIT 1
+    """, (owner_user_id, purpose)).fetchone()
+    if not row:
+        conn.close()
+        return {"ok": False, "error": "No hay un código activo. Solicita un código de verificación por correo."}
+
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if str(row["expires_at"]) <= now_str:
+        cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+        conn.close()
+        return {"ok": False, "error": "El código ha expirado. Solicita un nuevo código de verificación."}
+
+    attempts = int(row["attempts"] or 0)
+    max_attempts = int(row["max_attempts"] or 5)
+    if attempts >= max_attempts:
+        cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+        conn.close()
+        return {"ok": False, "error": "Demasiados intentos fallidos. Solicita un nuevo código."}
+
+    expected_hash = _hash_reset_code(owner_user_id, clean_code)
+    if not secrets.compare_digest(expected_hash, str(row["code_hash"] or "")):
+        next_attempts = attempts + 1
+        if next_attempts >= max_attempts:
+            cur.execute("UPDATE password_reset_codes SET attempts = ?, used = 1 WHERE id = ?", (next_attempts, row["id"]))
+            conn.commit()
+            conn.close()
+            return {"ok": False, "error": "Demasiados intentos fallidos. Solicita un nuevo código."}
+        cur.execute("UPDATE password_reset_codes SET attempts = ? WHERE id = ?", (next_attempts, row["id"]))
+        conn.commit()
+        conn.close()
+        return {"ok": False, "error": "Código de verificación incorrecto."}
+
+    cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+def reset_clock_records(
+    device_id: int,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    delete_orphan_employees: bool = False
+) -> Dict[str, Any]:
+    """
+    Elimina las checadas de un reloj (todo su historial o por rango YYYY-MM-DD),
+    opcionalmente elimina empleados huérfanos sin checadas restantes y actualiza
+    los contadores del reloj en una sola transacción.
+    """
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        clk = cur.execute(
+            "SELECT id, empresa_id, sucursal_id FROM relojes WHERE id = ?",
+            (device_id,)
+        ).fetchone()
+        if not clk:
+            conn.close()
+            return {"ok": False, "error": "Reloj no encontrado."}
+
+        emp_id = int(clk["empresa_id"])
+        suc_id = int(clk["sucursal_id"] or 0)
+        conds = ["reloj_id = ?"]
+        params: List[Any] = [device_id]
+        clean_from = (date_from or "").strip()[:10]
+        clean_to = (date_to or "").strip()[:10]
+        if clean_from:
+            conds.append("substr(fecha_hora_evento, 1, 10) >= ?")
+            params.append(clean_from)
+        if clean_to:
+            conds.append("substr(fecha_hora_evento, 1, 10) <= ?")
+            params.append(clean_to)
+        where_sql = " AND ".join(conds)
+
+        affected_codes = [
+            str(r["codigo_empleado"]).strip()
+            for r in cur.execute(
+                f"SELECT DISTINCT codigo_empleado FROM checadas WHERE {where_sql}",
+                tuple(params)
+            ).fetchall()
+            if r["codigo_empleado"] is not None
+        ]
+        cnt_del = cur.execute(
+            f"SELECT COUNT(*) AS c FROM checadas WHERE {where_sql}",
+            tuple(params)
+        ).fetchone()
+        deleted_records = int(cnt_del["c"] or 0) if cnt_del else 0
+
+        cur.execute(f"DELETE FROM checadas WHERE {where_sql}", tuple(params))
+
+        deleted_employees = 0
+        if delete_orphan_employees and affected_codes:
+            for code in affected_codes:
+                rem = cur.execute(
+                    "SELECT COUNT(*) AS c FROM checadas WHERE empresa_id = ? AND codigo_empleado = ?",
+                    (emp_id, code)
+                ).fetchone()
+                if int(rem["c"] or 0) == 0:
+                    cur.execute(
+                        "DELETE FROM empleados WHERE empresa_id = ? AND codigo_empleado = ?",
+                        (emp_id, code)
+                    )
+                    deleted_employees += 1
+
+        rem_clk = cur.execute(
+            "SELECT COUNT(*) AS c FROM checadas WHERE reloj_id = ?",
+            (device_id,)
+        ).fetchone()
+        remaining_records = int(rem_clk["c"] or 0) if rem_clk else 0
+        emp_cnt = cur.execute(
+            "SELECT COUNT(*) AS c FROM empleados WHERE empresa_id = ? AND sucursal_id = ?",
+            (emp_id, suc_id)
+        ).fetchone()
+        total_usuarios = int(emp_cnt["c"] or 0) if emp_cnt else 0
+
+        if remaining_records == 0:
+            cur.execute(
+                "UPDATE relojes SET total_eventos = 0, total_usuarios = ?, ultima_sincronizacion = '' WHERE id = ?",
+                (total_usuarios, device_id)
+            )
+        else:
+            cur.execute(
+                "UPDATE relojes SET total_eventos = ?, total_usuarios = ? WHERE id = ?",
+                (remaining_records, total_usuarios, device_id)
+            )
+
+        conn.commit()
+        return {
+            "ok": True,
+            "deleted_records": deleted_records,
+            "deleted_employees": deleted_employees,
+            "remaining_records": remaining_records
+        }
+    except Exception:
+        conn._conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_clock_with_options(
+    device_id: int,
+    delete_records: bool = False,
+    delete_orphan_employees: bool = False
+) -> Dict[str, Any]:
+    """
+    Elimina un reloj checador, opcionalmente purgando también sus checadas y
+    empleados de prueba huérfanos en la misma transacción.
+    """
+    deleted_records = 0
+    deleted_employees = 0
+    if delete_records:
+        reset_res = reset_clock_records(
+            device_id=device_id,
+            delete_orphan_employees=delete_orphan_employees
+        )
+        if not reset_res.get("ok"):
+            return reset_res
+        deleted_records = int(reset_res.get("deleted_records") or 0)
+        deleted_employees = int(reset_res.get("deleted_employees") or 0)
+
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM relojes WHERE id = ?", (device_id,))
+        cur.execute(
+            "UPDATE password_reset_codes SET used = 1 WHERE used = 0 AND (purpose = ? OR purpose = ?)",
+            (f"CLOCK_RESET_RECORDS:{device_id}", f"CLOCK_DELETE_CLOCK:{device_id}")
+        )
+        conn.commit()
+        return {
+            "ok": True,
+            "deleted_records": deleted_records,
+            "deleted_employees": deleted_employees
+        }
+    except Exception:
+        conn._conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def resolve_user_scope(
     user_id: int,
     empresa_id: Optional[int] = None,

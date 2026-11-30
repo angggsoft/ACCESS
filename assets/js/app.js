@@ -762,6 +762,7 @@ const App = {
               :branches="activeCompanyBranches"
               :empresa-id="activeCompany.id"
               :sucursal-id="activeBranch.id"
+              :is-owner="Boolean(activeCompany.is_owner)"
               :subscription="currentUser.subscription"
               :is-syncing="isSyncing"
               @refresh="fetchOverview(false)"

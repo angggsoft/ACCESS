@@ -1111,3 +1111,34 @@ def generate_account_approved_html(
         preheader="Tu acceso a ACCESS fue autorizado.",
         page_title="Acceso autorizado — ACCESS",
     )
+
+
+def generate_clock_security_code_html(
+    admin_name: str,
+    company_name: str,
+    clock_name: str,
+    action_label: str,
+    records_count: int,
+    code: str,
+    expires_minutes: int = 10
+) -> str:
+    """Código de 6 dígitos enviado exclusivamente al administrador de la empresa para autorizar limpieza o eliminación de reloj."""
+    body = (
+        _email_fields_block([
+            ("Empresa", company_name or "Sin especificar"),
+            ("Reloj", clock_name or "Sin especificar"),
+            ("Acción solicitada", action_label),
+            ("Registros afectados", f"{int(records_count)} checadas"),
+        ])
+        + '<div style="height: 16px;"></div>'
+        + _email_otp_boxes(code)
+        + f'<p style="margin: 18px 0 0 0; font-size: 11px; color: #A1A1AA; text-align: center;">Válido por {int(expires_minutes)} min &middot; Solo el administrador ({_esc(admin_name or "OWNER")}) puede confirmar esta operación.</p>'
+    )
+    return _email_card(
+        title="Código de seguridad",
+        subtitle="Autoriza la eliminación o reinicio de historial del reloj.",
+        body_html=body,
+        icon="key",
+        preheader=f"Código de autorización {code} para {clock_name}",
+        page_title="Código de seguridad — ACCESS",
+    )

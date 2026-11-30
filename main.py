@@ -1326,7 +1326,8 @@ async def api_simulate_clock_push(
 def _enrich_reloj(
     r: Any,
     request: Optional[Request] = None,
-    branches_map: Optional[Dict[int, str]] = None
+    branches_map: Optional[Dict[int, str]] = None,
+    records_counts_map: Optional[Dict[int, int]] = None
 ) -> Dict[str, Any]:
     d = dict(r)
     base_srv = get_server_base_url(request)
@@ -1344,6 +1345,12 @@ def _enrich_reloj(
     d["ultimo_contacto"] = d.get("ultima_sincronizacion") or "Sin actualizaciones"
     if branches_map is not None:
         d["sucursal_nombre"] = branches_map.get(int(d.get("sucursal_id") or 0), "")
+    if records_counts_map is not None:
+        real_cnt = int(records_counts_map.get(int(d.get("id") or 0), 0))
+        d["records_count"] = real_cnt
+        d["total_eventos"] = real_cnt
+    else:
+        d["records_count"] = int(d.get("total_eventos") or 0)
     return d
 
 
@@ -1530,7 +1537,13 @@ async def api_dashboard_overview(
     resolver = db.build_schedule_resolver(conn, emp_id, suc_id, default_tol=default_tol)
     period_stats = db.get_dashboard_period_stats(empresa_id=emp_id, sucursal_id=suc_id, period=period, conn=conn)
     horarios = db.get_schedules_for_branch(emp_id, suc_id, include_custom=False, conn=conn)
-    relojes = [_enrich_reloj(r, request, branches_map) for r in conn.execute(f"SELECT * FROM relojes WHERE {w_sql} ORDER BY id ASC", p_tup).fetchall()]
+    clk_cnt_rows = conn.execute(
+        "SELECT reloj_id, COUNT(*) AS c FROM checadas WHERE empresa_id = ? AND reloj_id IS NOT NULL GROUP BY reloj_id",
+        (emp_id,)
+    ).fetchall()
+    records_counts_map = {int(r["reloj_id"]): int(r["c"] or 0) for r in clk_cnt_rows}
+
+    relojes = [_enrich_reloj(r, request, branches_map, records_counts_map) for r in conn.execute(f"SELECT * FROM relojes WHERE {w_sql} ORDER BY id ASC", p_tup).fetchall()]
     areas = [_enrich_area(r, conn, resolver, branches_map) for r in conn.execute(f"SELECT * FROM areas WHERE {w_sql} ORDER BY id ASC", p_tup).fetchall()]
     empleados = sorted(
         [_enrich_empleado(r, resolver, branches_map) for r in conn.execute(f"SELECT * FROM empleados WHERE {w_sql}", p_tup).fetchall()],
@@ -1540,7 +1553,7 @@ async def api_dashboard_overview(
     # Catálogos completos a nivel empresa para gestión cross-sucursal
     company_schedules = db.get_schedules_for_branch(emp_id, None, include_custom=False, conn=conn)
     company_devices = [
-        _enrich_reloj(r, request, branches_map)
+        _enrich_reloj(r, request, branches_map, records_counts_map)
         for r in conn.execute("SELECT * FROM relojes WHERE empresa_id = ? ORDER BY id ASC", (emp_id,)).fetchall()
     ]
     company_areas = [
@@ -1658,7 +1671,12 @@ async def api_get_devices(
     if suc_id:
         conds.append("sucursal_id = ?")
         params.append(suc_id)
-    rows = [_enrich_reloj(r, request, branches_map) for r in conn.execute(f"SELECT * FROM relojes WHERE {' AND '.join(conds)} ORDER BY id ASC", tuple(params)).fetchall()]
+    clk_cnt_rows = conn.execute(
+        "SELECT reloj_id, COUNT(*) AS c FROM checadas WHERE empresa_id = ? AND reloj_id IS NOT NULL GROUP BY reloj_id",
+        (emp_id,)
+    ).fetchall()
+    records_counts_map = {int(r["reloj_id"]): int(r["c"] or 0) for r in clk_cnt_rows}
+    rows = [_enrich_reloj(r, request, branches_map, records_counts_map) for r in conn.execute(f"SELECT * FROM relojes WHERE {' AND '.join(conds)} ORDER BY id ASC", tuple(params)).fetchall()]
     conn.close()
     return {"status": "success", "devices": rows}
 
@@ -1768,20 +1786,204 @@ async def api_add_device(
     }
 
 
+@app.post("/api/devices/{device_id}/security-code")
+async def api_device_security_code(
+    device_id: int,
+    payload: Dict[str, Any] = Body(...),
+    user: Dict[str, Any] = Depends(require_rh_active)
+):
+    """
+    Envía un código de verificación de 6 dígitos ÚNICAMENTE al correo del
+    administrador propietario (OWNER) de la empresa para autorizar el reinicio
+    de historial o la eliminación de un reloj que cuenta con registros.
+    """
+    action = str(payload.get("action") or "").strip().upper()
+    if action not in ("RESET_RECORDS", "DELETE_CLOCK"):
+        raise HTTPException(status_code=400, detail="Acción de seguridad inválida.")
+
+    sys_cfg = db.get_system_email_config(mask_password=False)
+    if not sys_cfg.get("is_configured"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El servicio de correo del sistema no está configurado para enviar códigos de verificación."
+        )
+
+    code_res = db.create_clock_action_verification_code(
+        user_id=user["id"],
+        device_id=device_id,
+        action=action,
+        expires_minutes=10,
+        cooldown_seconds=45
+    )
+    if not code_res.get("ok"):
+        raise HTTPException(
+            status_code=int(code_res.get("status_code") or 400),
+            detail=code_res.get("error") or "No se pudo generar el código de verificación."
+        )
+
+    action_label = (
+        "Reiniciar historial de checadas"
+        if action == "RESET_RECORDS"
+        else "Eliminar reloj con historial"
+    )
+    html_body = mailer.generate_clock_security_code_html(
+        admin_name=code_res["owner_nombre"],
+        company_name=code_res["empresa_nombre"],
+        clock_name=code_res["clock_nombre"],
+        action_label=action_label,
+        records_count=code_res["records_count"],
+        code=code_res["code"],
+        expires_minutes=code_res["expires_minutes"]
+    )
+    text_body = (
+        f"Hola {code_res['owner_nombre']},\n\n"
+        f"Se solicitó la acción '{action_label}' para el reloj '{code_res['clock_nombre']}' "
+        f"de la empresa '{code_res['empresa_nombre']}' ({code_res['records_count']} checadas).\n\n"
+        f"Tu código de autorización de 6 dígitos es: {code_res['code']}\n"
+        f"Este código expira en {code_res['expires_minutes']} minutos."
+    )
+    mail_res = await asyncio.to_thread(
+        mailer.send_email_message,
+        to_email=code_res["email"],
+        subject=f"ACCESS — Código de seguridad para {code_res['clock_nombre']}",
+        html_content=html_body,
+        text_content=text_body,
+        config_override=sys_cfg
+    )
+    if not mail_res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="No se pudo enviar el código de verificación al correo del administrador."
+        )
+
+    return {
+        "ok": True,
+        "status": "success",
+        "masked_email": code_res["masked_email"],
+        "records_count": code_res["records_count"],
+        "expires_in_minutes": code_res["expires_minutes"],
+        "message": f"Código de verificación enviado al administrador ({code_res['masked_email']})."
+    }
+
+
+@app.post("/api/devices/{device_id}/reset-records")
+async def api_reset_device_records(
+    device_id: int,
+    payload: Dict[str, Any] = Body(...),
+    user: Dict[str, Any] = Depends(require_rh_active)
+):
+    """
+    Reinicia/limpia el historial de checadas de un reloj (todo o por rango de fechas).
+    Exclusivo del OWNER de la empresa; requiere contraseña actual + código de 6 dígitos
+    enviado al correo del administrador.
+    """
+    ctx = db.get_clock_security_context(device_id)
+    if not ctx:
+        raise HTTPException(status_code=404, detail="Reloj no encontrado.")
+    if not db.is_company_owner(user["id"], ctx["empresa_id"]):
+        raise HTTPException(
+            status_code=403,
+            detail="Solo el administrador propietario de la empresa puede reiniciar el historial de un reloj."
+        )
+    if ctx["records_count"] <= 0:
+        raise HTTPException(status_code=400, detail="Este reloj no tiene registros en su historial.")
+
+    password = str(payload.get("password") or "")
+    code = str(payload.get("code") or "")
+    scope = str(payload.get("scope") or "all").strip().lower()
+    date_from = str(payload.get("date_from") or "").strip()[:10] if scope == "range" else None
+    date_to = str(payload.get("date_to") or "").strip()[:10] if scope == "range" else None
+    delete_orphan_employees = bool(payload.get("delete_orphan_employees", False))
+
+    if scope == "range" and not (date_from or date_to):
+        raise HTTPException(status_code=400, detail="Indica al menos una fecha de inicio o fin para el rango.")
+    if not db.verify_user_password_by_id(user["id"], password):
+        raise HTTPException(status_code=401, detail="Contraseña del administrador incorrecta.")
+
+    v_res = db.verify_clock_action_verification_code(
+        owner_user_id=ctx["owner_user_id"],
+        device_id=device_id,
+        action="RESET_RECORDS",
+        code=code
+    )
+    if not v_res.get("ok"):
+        raise HTTPException(status_code=400, detail=v_res.get("error") or "Código de verificación inválido.")
+
+    res = db.reset_clock_records(
+        device_id=device_id,
+        date_from=date_from,
+        date_to=date_to,
+        delete_orphan_employees=delete_orphan_employees
+    )
+    return {
+        "ok": True,
+        "status": "success",
+        "deleted_records": res["deleted_records"],
+        "deleted_employees": res["deleted_employees"],
+        "remaining_records": res["remaining_records"]
+    }
+
+
 @app.delete("/api/devices/{device_id}")
 async def api_delete_device(
     device_id: int,
+    request: Request,
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
-    conn = db.get_conn()
-    clk = conn.execute("SELECT empresa_id FROM relojes WHERE id = ?", (device_id,)).fetchone()
-    if not clk or not db.user_has_company_access(user["id"], clk["empresa_id"]):
-        conn.close()
+    ctx = db.get_clock_security_context(device_id)
+    if not ctx or not db.user_has_company_access(user["id"], ctx["empresa_id"]):
         raise HTTPException(status_code=403, detail="No tienes permiso para eliminar este reloj.")
-    conn.execute("DELETE FROM relojes WHERE id = ?", (device_id,))
-    conn.commit()
-    conn.close()
-    return {"ok": True, "status": "success"}
+
+    payload: Dict[str, Any] = {}
+    try:
+        raw_body = await request.body()
+        if raw_body and raw_body.strip():
+            parsed = json.loads(raw_body.decode("utf-8"))
+            if isinstance(parsed, dict):
+                payload = parsed
+    except Exception:
+        payload = {}
+
+    # Si el reloj está vacío (0 checadas), puede eliminarse directamente sin código ni contraseña
+    if ctx["records_count"] <= 0:
+        res = db.delete_clock_with_options(device_id, delete_records=False, delete_orphan_employees=False)
+        return {"ok": True, "status": "success", "deleted_records": 0, "deleted_employees": 0}
+
+    # Si el reloj tiene historial (>0 checadas): exclusivo OWNER + contraseña + código enviado al admin
+    if not db.is_company_owner(user["id"], ctx["empresa_id"]):
+        raise HTTPException(
+            status_code=403,
+            detail="Solo el administrador propietario de la empresa puede eliminar un reloj con historial."
+        )
+
+    password = str(payload.get("password") or "")
+    code = str(payload.get("code") or "")
+    delete_records = bool(payload.get("delete_records", False))
+    delete_orphan_employees = bool(payload.get("delete_orphan_employees", False)) if delete_records else False
+
+    if not db.verify_user_password_by_id(user["id"], password):
+        raise HTTPException(status_code=401, detail="Contraseña del administrador incorrecta.")
+
+    v_res = db.verify_clock_action_verification_code(
+        owner_user_id=ctx["owner_user_id"],
+        device_id=device_id,
+        action="DELETE_CLOCK",
+        code=code
+    )
+    if not v_res.get("ok"):
+        raise HTTPException(status_code=400, detail=v_res.get("error") or "Código de verificación inválido.")
+
+    res = db.delete_clock_with_options(
+        device_id=device_id,
+        delete_records=delete_records,
+        delete_orphan_employees=delete_orphan_employees
+    )
+    return {
+        "ok": True,
+        "status": "success",
+        "deleted_records": res["deleted_records"],
+        "deleted_employees": res["deleted_employees"]
+    }
 
 
 # --- EMPLEADOS (CATÁLOGO EN LA NUBE + AUTO-DESCUBRIMIENTO PUSH) ---

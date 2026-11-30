@@ -1,7 +1,7 @@
 // Component: ViewRelojes
 // Gestión de Relojes Checadores Biométricos Hikvision — Protocolo Unidireccional One-Way Push (Reloj ➔ Servidor)
 
-import { ref, computed } from 'vue';
+import { ref, computed, onBeforeUnmount } from 'vue';
 import ModalBase from './ModalBase.js';
 import { confirmDialog } from './ModalConfirm.js';
 
@@ -14,6 +14,7 @@ export default {
     branches: { type: Array, default: () => [] },
     empresaId: { type: [Number, String, null], default: 1 },
     sucursalId: { type: [Number, String, null], default: 1 },
+    isOwner: { type: Boolean, default: false },
     subscription: { type: Object, default: () => ({}) },
     isSyncing: { type: Boolean, default: false }
   },
@@ -23,6 +24,64 @@ export default {
     const isGuideModalOpen = ref(false);
     const guideDevice = ref(null);
     const busyDeviceId = ref(null);
+
+    // Modal de seguridad (solo OWNER + contraseña + código por correo al admin)
+    const isSecurityModalOpen = ref(false);
+    const securityMode = ref('RESET_RECORDS'); // 'RESET_RECORDS' | 'DELETE_CLOCK'
+    const securityDevice = ref(null);
+    const securityForm = ref({
+      scope: 'all',
+      date_from: '',
+      date_to: '',
+      delete_records: true,
+      delete_orphan_employees: false,
+      password: '',
+      code: ''
+    });
+    const securitySendingCode = ref(false);
+    const securitySubmitting = ref(false);
+    const securityCodeSentTo = ref('');
+    const securityCooldown = ref(0);
+    let securityCooldownTimer = null;
+
+    function clearCooldownTimer() {
+      if (securityCooldownTimer) {
+        clearInterval(securityCooldownTimer);
+        securityCooldownTimer = null;
+      }
+    }
+
+    onBeforeUnmount(() => {
+      clearCooldownTimer();
+    });
+
+    function startCooldown(seconds = 45) {
+      clearCooldownTimer();
+      securityCooldown.value = seconds;
+      securityCooldownTimer = setInterval(() => {
+        if (securityCooldown.value <= 1) {
+          securityCooldown.value = 0;
+          clearCooldownTimer();
+        } else {
+          securityCooldown.value -= 1;
+        }
+      }, 1000);
+    }
+
+    function getDeviceRecordsCount(dev) {
+      return Number(dev?.records_count ?? dev?.total_eventos ?? 0);
+    }
+
+    const canConfirmSecurityAction = computed(() => {
+      if (securitySubmitting.value) return false;
+      const pwdOk = (securityForm.value.password || '').trim().length > 0;
+      const codeOk = /^\d{6}$/.test((securityForm.value.code || '').replace(/\s+/g, ''));
+      if (!pwdOk || !codeOk) return false;
+      if (securityMode.value === 'RESET_RECORDS' && securityForm.value.scope === 'range') {
+        return Boolean(securityForm.value.date_from || securityForm.value.date_to);
+      }
+      return true;
+    });
 
     const maxRelojes = computed(() => props.subscription?.max_relojes ?? 1);
     const relojesUsados = computed(() => props.subscription?.relojes_usados ?? props.devices.length);
@@ -193,11 +252,140 @@ export default {
       }
     }
 
+    function openSecurityModal(dev, mode) {
+      if (!dev) return;
+      if (!props.isOwner) {
+        emit('toast', 'Solo el administrador propietario de la empresa puede realizar esta acción.', 'error');
+        return;
+      }
+      securityDevice.value = dev;
+      securityMode.value = mode;
+      securityForm.value = {
+        scope: 'all',
+        date_from: '',
+        date_to: '',
+        delete_records: true,
+        delete_orphan_employees: false,
+        password: '',
+        code: ''
+      };
+      securityCodeSentTo.value = '';
+      securityCooldown.value = 0;
+      clearCooldownTimer();
+      isSecurityModalOpen.value = true;
+    }
+
+    function closeSecurityModal() {
+      if (securitySubmitting.value) return;
+      isSecurityModalOpen.value = false;
+      securityDevice.value = null;
+      securityForm.value.password = '';
+      securityForm.value.code = '';
+    }
+
+    async function requestSecurityCode() {
+      if (!securityDevice.value || securitySendingCode.value || securityCooldown.value > 0) return;
+      securitySendingCode.value = true;
+      try {
+        const res = await fetch(`/api/devices/${securityDevice.value.id}/security-code`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: securityMode.value })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          securityCodeSentTo.value = data.masked_email || 'correo del administrador';
+          startCooldown(45);
+          emit('toast', data.message || `Código enviado a ${securityCodeSentTo.value}`);
+        } else {
+          emit('toast', data.detail || 'No se pudo enviar el código de verificación', 'error');
+        }
+      } catch (e) {
+        emit('toast', 'Error de red al solicitar código de verificación', 'error');
+      } finally {
+        securitySendingCode.value = false;
+      }
+    }
+
+    async function confirmSecurityAction() {
+      if (!securityDevice.value || !canConfirmSecurityAction.value) return;
+      const dev = securityDevice.value;
+      const cleanCode = (securityForm.value.code || '').replace(/\s+/g, '');
+      securitySubmitting.value = true;
+      busyDeviceId.value = dev.id;
+      try {
+        let res;
+        if (securityMode.value === 'RESET_RECORDS') {
+          res = await fetch(`/api/devices/${dev.id}/reset-records`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              password: securityForm.value.password,
+              code: cleanCode,
+              scope: securityForm.value.scope,
+              date_from: securityForm.value.date_from,
+              date_to: securityForm.value.date_to,
+              delete_orphan_employees: Boolean(securityForm.value.delete_orphan_employees)
+            })
+          });
+        } else {
+          res = await fetch(`/api/devices/${dev.id}`, {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              password: securityForm.value.password,
+              code: cleanCode,
+              delete_records: Boolean(securityForm.value.delete_records),
+              delete_orphan_employees: Boolean(securityForm.value.delete_records && securityForm.value.delete_orphan_employees)
+            })
+          });
+        }
+        const data = await res.json();
+        if (res.ok) {
+          const delRecs = Number(data.deleted_records || 0);
+          const delEmps = Number(data.deleted_employees || 0);
+          if (securityMode.value === 'RESET_RECORDS') {
+            emit(
+              'toast',
+              `Historial reiniciado en '${dev.nombre}': ${delRecs} checadas eliminadas` +
+                (delEmps > 0 ? ` y ${delEmps} empleados de prueba limpiados.` : '.')
+            );
+          } else {
+            emit(
+              'toast',
+              `Reloj '${dev.nombre}' eliminado` +
+                (delRecs > 0 ? ` junto con ${delRecs} checadas` : ' (historial conservado)') +
+                '. Licencia liberada.'
+            );
+          }
+          securitySubmitting.value = false;
+          closeSecurityModal();
+          emit('refresh');
+        } else {
+          emit('toast', data.detail || 'No se pudo completar la operación', 'error');
+        }
+      } catch (e) {
+        emit('toast', 'Error de red al confirmar la operación', 'error');
+      } finally {
+        securitySubmitting.value = false;
+        busyDeviceId.value = null;
+      }
+    }
+
     async function deleteClock(dev) {
       if (!dev) return;
+      const recordsCount = getDeviceRecordsCount(dev);
+
+      // Si el reloj tiene historial, exige flujo seguro (solo OWNER + contraseña + código por correo al admin)
+      if (recordsCount > 0) {
+        openSecurityModal(dev, 'DELETE_CLOCK');
+        return;
+      }
+
+      // Si el reloj está vacío (0 checadas), puede eliminarse directamente sin código ni contraseña
       const ok = await confirmDialog({
         title: `¿Eliminar reloj '${dev.nombre}'?`,
-        message: 'Se desvinculará este reloj y se liberará 1 licencia de reloj de tu suscripción.',
+        message: 'Este reloj no tiene registros de asistencia. Se desvinculará y se liberará 1 licencia de reloj de tu suscripción.',
         detail: `Token: ${dev.webhook_token || 'N/A'}`,
         variant: 'danger',
         confirmLabel: 'Eliminar Reloj'
@@ -230,6 +418,20 @@ export default {
       isGuideModalOpen,
       guideDevice,
       busyDeviceId,
+      isSecurityModalOpen,
+      securityMode,
+      securityDevice,
+      securityForm,
+      securitySendingCode,
+      securitySubmitting,
+      securityCodeSentTo,
+      securityCooldown,
+      canConfirmSecurityAction,
+      getDeviceRecordsCount,
+      openSecurityModal,
+      closeSecurityModal,
+      requestSecurityCode,
+      confirmSecurityAction,
       maxRelojes,
       relojesUsados,
       canAddClock,
@@ -417,14 +619,25 @@ export default {
               </button>
             </div>
 
-            <button
-              type="button"
-              :disabled="busyDeviceId === dev.id"
-              @click="deleteClock(dev)"
-              class="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-2xl sm:rounded-full text-rose-600 sm:text-charcoal-500 hover:text-rose-700 bg-rose-50/50 sm:bg-transparent hover:bg-rose-50 border border-rose-200/70 sm:border-0 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50">
-              <i class="ph ph-trash text-base shrink-0"></i>
-              <span>Eliminar Reloj</span>
-            </button>
+            <div class="col-span-2 sm:col-span-1 flex flex-wrap items-center justify-end gap-2">
+              <button
+                v-if="isOwner && getDeviceRecordsCount(dev) > 0"
+                type="button"
+                :disabled="busyDeviceId === dev.id"
+                @click="openSecurityModal(dev, 'RESET_RECORDS')"
+                class="flex-1 sm:flex-none min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-2xl sm:rounded-full text-amber-700 hover:text-amber-800 bg-amber-50 hover:bg-amber-100/80 border border-amber-200/80 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50">
+                <i class="ph ph-clock-counter-clockwise text-base shrink-0"></i>
+                <span>Reiniciar Historial</span>
+              </button>
+              <button
+                type="button"
+                :disabled="busyDeviceId === dev.id"
+                @click="deleteClock(dev)"
+                class="flex-1 sm:flex-none min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-2xl sm:rounded-full text-rose-600 sm:text-charcoal-500 hover:text-rose-700 bg-rose-50/50 sm:bg-transparent hover:bg-rose-50 border border-rose-200/70 sm:border-0 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50">
+                <i class="ph ph-trash text-base shrink-0"></i>
+                <span>Eliminar Reloj</span>
+              </button>
+            </div>
           </div>
 
         </div>
@@ -574,6 +787,153 @@ export default {
           <p class="text-[11px] text-charcoal-500">
             Cuando des de alta un empleado directamente en el reloj físico y realice su primera checada, aparecerá automáticamente en la pestaña de <b>Empleados y Biometría</b> de esta sucursal.
           </p>
+        </div>
+      </ModalBase>
+
+      <!-- MODAL DE SEGURIDAD: REINICIAR HISTORIAL / ELIMINAR RELOJ CON HISTORIAL (SOLO OWNER + CONTRASEÑA + CÓDIGO CORREO ADMIN) -->
+      <ModalBase
+        v-if="isSecurityModalOpen && securityDevice"
+        :title="securityMode === 'RESET_RECORDS' ? ('Reiniciar Historial — ' + securityDevice.nombre) : ('Eliminar Reloj con Historial — ' + securityDevice.nombre)"
+        subtitle="Operación protegida exclusiva del administrador propietario de la empresa."
+        :confirmLabel="securitySubmitting ? 'Procesando...' : (securityMode === 'RESET_RECORDS' ? 'Confirmar Reinicio' : 'Confirmar Eliminación')"
+        :confirmDisabled="!canConfirmSecurityAction"
+        size="lg"
+        @close="closeSecurityModal"
+        @confirm="confirmSecurityAction">
+        <div class="space-y-4 text-xs">
+          <!-- Banner de advertencia -->
+          <div class="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-3">
+            <i class="ph ph-warning-octagon text-xl text-rose-600 shrink-0 mt-0.5"></i>
+            <div class="space-y-1">
+              <p class="font-bold">
+                Este reloj cuenta con <span class="mono-code">{{ getDeviceRecordsCount(securityDevice) }}</span> checadas registradas.
+              </p>
+              <p class="text-[11px] text-rose-700 leading-relaxed">
+                {{ securityMode === 'RESET_RECORDS'
+                  ? 'Las checadas eliminadas no se podrán recuperar. Para confirmar, ingresa tu contraseña de administrador y el código de 6 dígitos enviado a tu correo.'
+                  : 'Esta acción desvinculará el reloj y liberará su licencia. Por contar con historial, requiere contraseña de administrador y código de verificación enviado únicamente al correo del administrador.' }}
+              </p>
+            </div>
+          </div>
+
+          <!-- Opciones para REINICIAR HISTORIAL -->
+          <div v-if="securityMode === 'RESET_RECORDS'" class="space-y-3 p-3.5 rounded-2xl bg-offwhite border border-charcoal-200">
+            <label class="block font-bold text-charcoal-800">Alcance de la limpieza</label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                @click="securityForm.scope = 'all'"
+                class="p-3 rounded-xl border text-left transition-all cursor-pointer"
+                :class="securityForm.scope === 'all' ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white text-charcoal-800 border-charcoal-200'">
+                <div class="font-bold">Todo el historial</div>
+                <div class="text-[10px]" :class="securityForm.scope === 'all' ? 'text-charcoal-300' : 'text-charcoal-500'">Deja este reloj en 0 checadas</div>
+              </button>
+              <button
+                type="button"
+                @click="securityForm.scope = 'range'"
+                class="p-3 rounded-xl border text-left transition-all cursor-pointer"
+                :class="securityForm.scope === 'range' ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white text-charcoal-800 border-charcoal-200'">
+                <div class="font-bold">Por rango de fechas</div>
+                <div class="text-[10px]" :class="securityForm.scope === 'range' ? 'text-charcoal-300' : 'text-charcoal-500'">Limpia solo días de prueba</div>
+              </button>
+            </div>
+
+            <div v-if="securityForm.scope === 'range'" class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label class="block font-semibold text-charcoal-700 mb-1">Desde (fecha)</label>
+                <input v-model="securityForm.date_from" type="date" class="w-full h-10 px-3 rounded-xl border border-charcoal-200 bg-white">
+              </div>
+              <div>
+                <label class="block font-semibold text-charcoal-700 mb-1">Hasta (fecha)</label>
+                <input v-model="securityForm.date_to" type="date" class="w-full h-10 px-3 rounded-xl border border-charcoal-200 bg-white">
+              </div>
+            </div>
+
+            <label class="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
+              <input v-model="securityForm.delete_orphan_employees" type="checkbox" class="mt-0.5 rounded border-charcoal-300">
+              <span class="text-charcoal-700 leading-snug">
+                Eliminar también empleados de prueba que queden sin checadas en ningún otro reloj.
+              </span>
+            </label>
+          </div>
+
+          <!-- Opciones para ELIMINAR RELOJ CON HISTORIAL -->
+          <div v-else class="space-y-3 p-3.5 rounded-2xl bg-offwhite border border-charcoal-200">
+            <label class="block font-bold text-charcoal-800">¿Qué deseas hacer con las {{ getDeviceRecordsCount(securityDevice) }} checadas?</label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                @click="securityForm.delete_records = true"
+                class="p-3 rounded-xl border text-left transition-all cursor-pointer"
+                :class="securityForm.delete_records ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-charcoal-800 border-charcoal-200'">
+                <div class="font-bold">Eliminar reloj y checadas</div>
+                <div class="text-[10px]" :class="securityForm.delete_records ? 'text-rose-100' : 'text-charcoal-500'">Ideal para retirar relojes de prueba</div>
+              </button>
+              <button
+                type="button"
+                @click="securityForm.delete_records = false; securityForm.delete_orphan_employees = false"
+                class="p-3 rounded-xl border text-left transition-all cursor-pointer"
+                :class="!securityForm.delete_records ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white text-charcoal-800 border-charcoal-200'">
+                <div class="font-bold">Solo desvincular reloj</div>
+                <div class="text-[10px]" :class="!securityForm.delete_records ? 'text-charcoal-300' : 'text-charcoal-500'">Conserva el historial en reportes</div>
+              </button>
+            </div>
+
+            <label v-if="securityForm.delete_records" class="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
+              <input v-model="securityForm.delete_orphan_employees" type="checkbox" class="mt-0.5 rounded border-charcoal-300">
+              <span class="text-charcoal-700 leading-snug">
+                Eliminar también empleados de prueba que queden sin checadas en ningún otro reloj.
+              </span>
+            </label>
+          </div>
+
+          <!-- Paso 1: Solicitar código al correo del administrador -->
+          <div class="p-3.5 rounded-2xl bg-white border border-charcoal-200 space-y-2.5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <p class="font-bold text-charcoal-900">1. Código de verificación por correo</p>
+                <p class="text-[11px] text-charcoal-500">
+                  {{ securityCodeSentTo
+                    ? ('Código de 6 dígitos enviado a ' + securityCodeSentTo)
+                    : 'Se enviará un código de 6 dígitos únicamente al correo del administrador.' }}
+                </p>
+              </div>
+              <button
+                type="button"
+                :disabled="securitySendingCode || securityCooldown > 0"
+                @click="requestSecurityCode"
+                class="min-h-[40px] px-4 py-2 rounded-xl bg-[#18181B] hover:bg-black text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50 transition-all">
+                {{ securitySendingCode
+                  ? 'Enviando...'
+                  : (securityCooldown > 0
+                    ? ('Reenviar en ' + securityCooldown + 's')
+                    : (securityCodeSentTo ? 'Reenviar Código' : 'Enviar Código al Admin')) }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Paso 2: Contraseña + Código -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">2. Contraseña del administrador</label>
+              <input
+                v-model="securityForm.password"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Tu contraseña actual"
+                class="w-full h-11 px-3.5 rounded-xl border border-charcoal-200 focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+            <div>
+              <label class="block font-bold text-charcoal-800 mb-1">3. Código de 6 dígitos</label>
+              <input
+                v-model="securityForm.code"
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                placeholder="000000"
+                class="w-full h-11 px-3.5 rounded-xl border border-charcoal-200 mono-code tracking-widest text-center font-bold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+          </div>
         </div>
       </ModalBase>
 
