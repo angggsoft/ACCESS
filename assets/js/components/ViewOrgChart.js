@@ -1,8 +1,202 @@
 // Component: ViewOrgChart
 // Vista completa de módulo para el Organigrama Jerárquico por Empresa (Árbol con empleados desplegados en ramas + Lista + Editor de Jerarquía)
 
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useViewport } from '../composables/useViewport.js';
+
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function slugifyFilename(str) {
+  return String(str || 'organigrama')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'organigrama';
+}
+
+function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
+  if (!rootEl) return null;
+  const scale = Math.max(0.1, Number(currentZoom) || 1);
+  const cards = Array.from(rootEl.querySelectorAll('[data-org-card]'));
+  if (!cards.length) return null;
+
+  const groups = Array.from(rootEl.querySelectorAll('[data-org-members-group]'));
+  const allMeasureEls = [...cards, ...groups];
+  const rawRects = new Map();
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const el of allMeasureEls) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    rawRects.set(el, r);
+    if (r.left < minX) minX = r.left;
+    if (r.top < minY) minY = r.top;
+    if (r.right > maxX) maxX = r.right;
+    if (r.bottom > maxY) maxY = r.bottom;
+  }
+
+  if (!Number.isFinite(minX)) return null;
+
+  const pad = 36;
+  const toBox = (el) => {
+    const r = rawRects.get(el);
+    if (!r) return null;
+    return {
+      x: (r.left - minX) / scale + pad,
+      y: (r.top - minY) / scale + pad,
+      w: r.width / scale,
+      h: r.height / scale
+    };
+  };
+
+  const svgW = Math.ceil((maxX - minX) / scale + pad * 2);
+  const svgH = Math.ceil((maxY - minY) / scale + pad * 2);
+
+  const connectorPaths = [];
+  const liCandidates = [];
+  if (rootEl.tagName === 'LI') {
+    liCandidates.push(rootEl);
+  }
+  liCandidates.push(...Array.from(rootEl.querySelectorAll('li')));
+
+  for (const li of liCandidates) {
+    const parentCard = li.querySelector(':scope > [data-org-card]');
+    const childUl = li.querySelector(':scope > ul');
+    if (!parentCard || !childUl) continue;
+    const parentBox = toBox(parentCard);
+    if (!parentBox) continue;
+
+    const childLis = Array.from(childUl.querySelectorAll(':scope > li'));
+    const childBoxes = [];
+    for (const cli of childLis) {
+      const anchor = cli.querySelector(':scope > [data-org-card], :scope > [data-org-members-group]');
+      const box = anchor ? toBox(anchor) : null;
+      if (box) childBoxes.push(box);
+    }
+    if (!childBoxes.length) continue;
+
+    const px = parentBox.x + parentBox.w / 2;
+    const py = parentBox.y + parentBox.h;
+    const minChildTop = Math.min(...childBoxes.map(b => b.y));
+    const midY = py + Math.max(10, (minChildTop - py) / 2);
+
+    if (childBoxes.length === 1) {
+      const cb = childBoxes[0];
+      const cx = cb.x + cb.w / 2;
+      if (Math.abs(px - cx) < 1.5) {
+        connectorPaths.push(`M ${px.toFixed(1)} ${py.toFixed(1)} L ${cx.toFixed(1)} ${cb.y.toFixed(1)}`);
+      } else {
+        connectorPaths.push(
+          `M ${px.toFixed(1)} ${py.toFixed(1)} L ${px.toFixed(1)} ${midY.toFixed(1)} L ${cx.toFixed(1)} ${midY.toFixed(1)} L ${cx.toFixed(1)} ${cb.y.toFixed(1)}`
+        );
+      }
+    } else {
+      const centers = childBoxes.map(b => b.x + b.w / 2);
+      const firstX = Math.min(...centers);
+      const lastX = Math.max(...centers);
+      connectorPaths.push(`M ${px.toFixed(1)} ${py.toFixed(1)} L ${px.toFixed(1)} ${midY.toFixed(1)}`);
+      connectorPaths.push(`M ${firstX.toFixed(1)} ${midY.toFixed(1)} L ${lastX.toFixed(1)} ${midY.toFixed(1)}`);
+      for (const cb of childBoxes) {
+        const cx = cb.x + cb.w / 2;
+        connectorPaths.push(`M ${cx.toFixed(1)} ${midY.toFixed(1)} L ${cx.toFixed(1)} ${cb.y.toFixed(1)}`);
+      }
+    }
+  }
+
+  const groupRectsSvg = [];
+  for (const g of groups) {
+    const b = toBox(g);
+    if (!b) continue;
+    groupRectsSvg.push(
+      `<rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="18" fill="#FFFFFF" fill-opacity="0.65" stroke="#E4E4E7" stroke-width="1.2" />`
+    );
+  }
+
+  const defsSvg = [];
+  const cardsSvg = [];
+  let clipIdx = 0;
+
+  for (const el of cards) {
+    const b = toBox(el);
+    if (!b) continue;
+    const type = el.dataset.orgCard;
+    const clipId = `org-clip-${++clipIdx}`;
+    defsSvg.push(
+      `<clipPath id="${clipId}"><rect x="${(b.x + 10).toFixed(1)}" y="${b.y.toFixed(1)}" width="${Math.max(10, b.w - 20).toFixed(1)}" height="${b.h.toFixed(1)}" /></clipPath>`
+    );
+
+    if (type === 'company') {
+      const title = escapeXml(el.dataset.orgTitle || '');
+      const subtitle = escapeXml(el.dataset.orgSubtitle || '');
+      cardsSvg.push(`
+        <g>
+          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="16" fill="#18181B" />
+          <g clip-path="url(#${clipId})">
+            <text x="${(b.x + 18).toFixed(1)}" y="${(b.y + 24).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">${title}</text>
+            <text x="${(b.x + 18).toFixed(1)}" y="${(b.y + 40).toFixed(1)}" font-family="'JetBrains Mono', monospace" font-size="10" fill="#D4D4D8">${subtitle}</text>
+          </g>
+        </g>
+      `);
+    } else if (type === 'area') {
+      const areaTitle = escapeXml((el.dataset.orgTitle || '').toUpperCase());
+      const person = escapeXml(el.dataset.orgPerson || 'Sin jefe asignado');
+      const role = escapeXml(el.dataset.orgRole || '');
+      const hasBoss = el.dataset.orgHasBoss === '1';
+      cardsSvg.push(`
+        <g>
+          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="16" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.2" />
+          <g clip-path="url(#${clipId})">
+            <text x="${(b.x + 14).toFixed(1)}" y="${(b.y + 22).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.6" fill="#71717A">${areaTitle}</text>
+            <text x="${(b.x + 14).toFixed(1)}" y="${(b.y + 41).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="${hasBoss ? '#18181B' : '#71717A'}">${person}</text>
+            ${role ? `<text x="${(b.x + 14).toFixed(1)}" y="${(b.y + 57).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#52525B">${role}</text>` : ''}
+          </g>
+        </g>
+      `);
+    } else if (type === 'member') {
+      const person = escapeXml(el.dataset.orgPerson || '');
+      const role = escapeXml(el.dataset.orgRole || '');
+      const code = escapeXml(el.dataset.orgCode || '');
+      cardsSvg.push(`
+        <g>
+          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="14" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.1" />
+          <g clip-path="url(#${clipId})">
+            <text x="${(b.x + 12).toFixed(1)}" y="${(b.y + 22).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#18181B">${person}</text>
+            <text x="${(b.x + 12).toFixed(1)}" y="${(b.y + 38).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#52525B">${role}</text>
+            ${code ? `<text x="${(b.x + 12).toFixed(1)}" y="${(b.y + 53).toFixed(1)}" font-family="'JetBrains Mono', monospace" font-size="9.5" fill="#71717A">${code}</text>` : ''}
+          </g>
+        </g>
+      `);
+    }
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
+  <defs>
+    ${defsSvg.join('\n    ')}
+  </defs>
+  <rect width="100%" height="100%" fill="#F9FAFB" />
+  <g fill="none" stroke="#D4D4D8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    ${connectorPaths.map(d => `<path d="${d}" />`).join('\n    ')}
+  </g>
+  <g>
+    ${groupRectsSvg.join('\n    ')}
+  </g>
+  <g>
+    ${cardsSvg.join('\n')}
+  </g>
+</svg>`;
+}
 
 function getInitials(name) {
   const parts = String(name || 'AC').trim().split(/\s+/).filter(Boolean);
@@ -46,12 +240,13 @@ const OrgChartNode = {
   props: {
     node: { type: Object, required: true },
     mode: { type: String, default: 'tree' },
+    memberLayout: { type: String, default: 'auto' },
     searchQuery: { type: String, default: '' },
     expandSignal: { type: Number, default: 0 },
     collapseSignal: { type: Number, default: 0 },
     showBranchBadge: { type: Boolean, default: false }
   },
-  emits: ['edit-hierarchy'],
+  emits: ['edit-hierarchy', 'open-context-menu'],
   setup(props) {
     const membersOpen = ref(false);
     const childrenOpen = ref(true);
@@ -72,6 +267,24 @@ const OrgChartNode = {
         String(props.node.jefe?.puesto || '').toLowerCase().includes(q);
       if (areaOrBossMatch) return members;
       return members.filter(m => memberMatchesQuery(m, q));
+    });
+
+    const effectiveMemberCols = computed(() => {
+      const count = filteredMembers.value.length;
+      if (props.memberLayout === 'row') return 0;
+      if (props.memberLayout === '1') return 1;
+      if (props.memberLayout === '2') return 2;
+      if (props.memberLayout === '3') return 3;
+      // Modo automático: <= 4 en fila horizontal, 5..10 en 2 cols, > 10 en 3 cols
+      if (count <= 4) return 0;
+      if (count <= 10) return 2;
+      return 3;
+    });
+
+    const memberGridClass = computed(() => {
+      if (effectiveMemberCols.value === 1) return 'grid-cols-1';
+      if (effectiveMemberCols.value === 2) return 'grid-cols-2';
+      return 'grid-cols-3';
     });
 
     const hasTreeBranch = computed(() => {
@@ -109,14 +322,23 @@ const OrgChartNode = {
       normalizedQuery,
       isDirectMatch,
       filteredMembers,
+      effectiveMemberCols,
+      memberGridClass,
       hasTreeBranch,
       isMemberHighlighted,
       getInitials
     };
   },
   template: `
-    <li v-if="mode === 'tree'">
+    <li v-if="mode === 'tree'" :data-org-area-li="node.id">
       <div
+        data-org-card="area"
+        :data-org-area-id="node.id"
+        :data-org-title="node.nombre"
+        :data-org-person="node.jefe ? node.jefe.nombre : 'Sin jefe asignado'"
+        :data-org-role="node.jefe ? node.jefe.puesto : ''"
+        :data-org-has-boss="node.jefe ? '1' : '0'"
+        @contextmenu.prevent.stop="$emit('open-context-menu', { event: $event, node })"
         class="w-[228px] bg-white rounded-2xl border p-3.5 transition-all text-left flex flex-col"
         :class="isDirectMatch
           ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
@@ -184,18 +406,49 @@ const OrgChartNode = {
         </div>
       </div>
 
-      <!-- RAMA HIJA: Colaboradores del área como nodos hoja del árbol + Sub-áreas -->
+      <!-- RAMA HIJA: Colaboradores (fila horizontal o rejilla de 1/2/3 columnas) + Sub-áreas -->
       <ul v-if="hasTreeBranch">
         <template v-if="membersOpen && filteredMembers.length > 0">
-          <li v-for="m in filteredMembers" :key="'tree-m-' + node.id + '-' + m.id">
+          <!-- Modo Fila Horizontal (Árbol clásico) -->
+          <template v-if="effectiveMemberCols === 0">
+            <li v-for="m in filteredMembers" :key="'tree-m-' + node.id + '-' + m.id">
+              <div
+                data-org-card="member"
+                :data-org-person="m.nombre"
+                :data-org-role="m.puesto"
+                :data-org-code="'ID ' + m.codigo_empleado"
+                class="w-[180px] bg-white rounded-2xl border p-3 transition-all text-left"
+                :class="isMemberHighlighted(m)
+                  ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
+                  : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
+                <p class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</p>
+                <p class="text-[11px] text-charcoal-600 truncate mt-0.5" :title="m.puesto">{{ m.puesto }}</p>
+                <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ m.codigo_empleado }}</span>
+              </div>
+            </li>
+          </template>
+
+          <!-- Modo Columnas (1, 2 o 3 listas verticales con las mismas tarjetas) -->
+          <li v-else>
             <div
-              class="w-[180px] bg-white rounded-2xl border p-3 transition-all text-left"
-              :class="isMemberHighlighted(m)
-                ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
-                : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
-              <p class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</p>
-              <p class="text-[11px] text-charcoal-600 truncate mt-0.5" :title="m.puesto">{{ m.puesto }}</p>
-              <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ m.codigo_empleado }}</span>
+              data-org-members-group="1"
+              class="p-2.5 rounded-2xl bg-white/65 border border-charcoal-200/80 grid gap-2"
+              :class="memberGridClass">
+              <div
+                v-for="m in filteredMembers"
+                :key="'tree-mc-' + node.id + '-' + m.id"
+                data-org-card="member"
+                :data-org-person="m.nombre"
+                :data-org-role="m.puesto"
+                :data-org-code="'ID ' + m.codigo_empleado"
+                class="w-[180px] bg-white rounded-2xl border p-3 transition-all text-left"
+                :class="isMemberHighlighted(m)
+                  ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
+                  : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
+                <p class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</p>
+                <p class="text-[11px] text-charcoal-600 truncate mt-0.5" :title="m.puesto">{{ m.puesto }}</p>
+                <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ m.codigo_empleado }}</span>
+              </div>
             </div>
           </li>
         </template>
@@ -206,11 +459,13 @@ const OrgChartNode = {
             :key="'tree-ch-' + ch.id"
             :node="ch"
             mode="tree"
+            :member-layout="memberLayout"
             :search-query="searchQuery"
             :expand-signal="expandSignal"
             :collapse-signal="collapseSignal"
             :show-branch-badge="showBranchBadge"
             @edit-hierarchy="$emit('edit-hierarchy', $event)"
+            @open-context-menu="$emit('open-context-menu', $event)"
           />
         </template>
       </ul>
@@ -316,6 +571,15 @@ export default {
     const selectedBranchId = ref(0);
     const searchQuery = ref('');
     const viewMode = ref(isMobile.value ? 'list' : 'tree');
+    const memberLayout = ref('auto');
+    const MEMBER_LAYOUT_OPTIONS = [
+      { value: 'auto', label: 'Auto' },
+      { value: 'row', label: 'Fila' },
+      { value: '1', label: '1 col' },
+      { value: '2', label: '2 cols' },
+      { value: '3', label: '3 cols' }
+    ];
+    const contextMenu = ref(null);
 
     const canvasRef = ref(null);
     const treeRef = ref(null);
@@ -663,6 +927,86 @@ export default {
       }
     }
 
+    function closeContextMenu() {
+      contextMenu.value = null;
+    }
+
+    function openContextMenu({ event, node }) {
+      if (!event || !node) return;
+      const menuW = 240;
+      const menuH = 140;
+      const x = Math.min(Math.max(12, event.clientX), Math.max(12, window.innerWidth - menuW - 12));
+      const y = Math.min(Math.max(12, event.clientY), Math.max(12, window.innerHeight - menuH - 12));
+      contextMenu.value = { x, y, node };
+    }
+
+    function triggerSvgDownload(svgString, filename) {
+      const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function downloadFullOrgSvg() {
+      closeContextMenu();
+      if (viewMode.value !== 'tree' || !treeRef.value) {
+        emit('toast', 'Cambia a Vista Árbol para descargar el organigrama en SVG.', 'error');
+        return;
+      }
+      const svg = buildOrgSvgFromDom(treeRef.value, zoom.value);
+      if (!svg) {
+        emit('toast', 'No se pudo generar el SVG del organigrama.', 'error');
+        return;
+      }
+      const compSlug = slugifyFilename(orgData.value?.company?.nombre || props.company?.nombre || 'empresa');
+      triggerSvgDownload(svg, `organigrama-${compSlug}.svg`);
+      emit('toast', 'Organigrama descargado en formato SVG escalable');
+    }
+
+    function downloadAreaOrgSvg(node) {
+      closeContextMenu();
+      if (!node) return;
+      if (viewMode.value !== 'tree' || !treeRef.value) {
+        emit('toast', 'Cambia a Vista Árbol para descargar el sub-organigrama en SVG.', 'error');
+        return;
+      }
+      const areaLi = treeRef.value.querySelector(`li[data-org-area-li="${node.id}"]`);
+      if (!areaLi) {
+        emit('toast', 'No se encontró el nodo del área en el tablero actual.', 'error');
+        return;
+      }
+      const svg = buildOrgSvgFromDom(areaLi, zoom.value);
+      if (!svg) {
+        emit('toast', 'No se pudo generar el SVG de esta área.', 'error');
+        return;
+      }
+      const compSlug = slugifyFilename(orgData.value?.company?.nombre || props.company?.nombre || 'empresa');
+      const areaSlug = slugifyFilename(node.nombre || 'area');
+      triggerSvgDownload(svg, `organigrama-${compSlug}-${areaSlug}.svg`);
+      emit('toast', `Sub-organigrama de "${node.nombre}" descargado en SVG`);
+    }
+
+    function handleGlobalKeydown(e) {
+      if (e.key === 'Escape' && contextMenu.value) {
+        closeContextMenu();
+      }
+    }
+
+    onMounted(() => {
+      window.addEventListener('click', closeContextMenu);
+      window.addEventListener('keydown', handleGlobalKeydown);
+    });
+
+    onUnmounted(() => {
+      window.removeEventListener('click', closeContextMenu);
+      window.removeEventListener('keydown', handleGlobalKeydown);
+    });
+
     return {
       isLoading,
       errorMsg,
@@ -670,6 +1014,13 @@ export default {
       selectedBranchId,
       searchQuery,
       viewMode,
+      memberLayout,
+      MEMBER_LAYOUT_OPTIONS,
+      contextMenu,
+      openContextMenu,
+      closeContextMenu,
+      downloadFullOrgSvg,
+      downloadAreaOrgSvg,
       canvasRef,
       treeRef,
       zoom,
@@ -860,21 +1211,40 @@ export default {
 
           <!-- Controles flotantes -->
           <div class="px-4 pt-3.5 pb-1 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10 shrink-0">
-            <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm pointer-events-auto">
-              <button
-                type="button"
-                @click="expandSignal++"
-                class="px-3 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
-                <i class="ph ph-arrows-out-simple text-xs"></i>
-                <span>Expandir equipos</span>
-              </button>
-              <button
-                type="button"
-                @click="collapseSignal++"
-                class="px-3 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
-                <i class="ph ph-arrows-in-simple text-xs"></i>
-                <span>Contraer equipos</span>
-              </button>
+            <div class="flex flex-wrap items-center gap-2 pointer-events-auto">
+              <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm">
+                <button
+                  type="button"
+                  @click="expandSignal++"
+                  class="px-3 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
+                  <i class="ph ph-arrows-out-simple text-xs"></i>
+                  <span>Expandir</span>
+                </button>
+                <button
+                  type="button"
+                  @click="collapseSignal++"
+                  class="px-3 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
+                  <i class="ph ph-arrows-in-simple text-xs"></i>
+                  <span>Contraer</span>
+                </button>
+              </div>
+
+              <!-- Toggle de distribución de equipos (Auto / Fila / 1 / 2 / 3 cols) -->
+              <div
+                class="inline-flex items-center gap-0.5 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm"
+                title="Distribución de tarjetas de colaboradores al desplegar un área">
+                <button
+                  v-for="opt in MEMBER_LAYOUT_OPTIONS"
+                  :key="'layout-' + opt.value"
+                  type="button"
+                  @click="memberLayout = opt.value"
+                  class="px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors cursor-pointer"
+                  :class="memberLayout === opt.value
+                    ? 'bg-[#18181B] text-white'
+                    : 'text-charcoal-600 hover:bg-charcoal-100 hover:text-charcoal-900'">
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
 
             <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm pointer-events-auto">
@@ -909,6 +1279,15 @@ export default {
                 class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer">
                 100%
               </button>
+              <span class="w-px h-4 bg-charcoal-200 mx-0.5"></span>
+              <button
+                type="button"
+                @click="downloadFullOrgSvg"
+                title="Descargar organigrama actual en formato SVG escalable"
+                class="px-3 py-1 rounded-full bg-[#18181B] hover:bg-black text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors">
+                <i class="ph ph-download-simple text-xs"></i>
+                <span>SVG</span>
+              </button>
             </div>
           </div>
 
@@ -922,6 +1301,9 @@ export default {
               <ul>
                 <li>
                   <div
+                    data-org-card="company"
+                    :data-org-title="orgData?.company?.nombre || ''"
+                    :data-org-subtitle="selectedBranchId > 0 ? (sucursales.find(s => s.id === selectedBranchId)?.nombre || 'Sucursal') : (stats.total_sucursales + ' sucursal(es)')"
                     class="px-5 py-3 rounded-2xl bg-[#18181B] text-white shadow-sm flex items-center gap-3">
                     <div class="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0">
                       <i class="ph ph-buildings text-base text-white"></i>
@@ -940,11 +1322,13 @@ export default {
                       :key="'tree-root-' + root.id"
                       :node="root"
                       mode="tree"
+                      :member-layout="memberLayout"
                       :search-query="searchQuery"
                       :expand-signal="expandSignal"
                       :collapse-signal="collapseSignal"
                       :show-branch-badge="showBranchBadge"
                       @edit-hierarchy="openHierarchyEditor"
+                      @open-context-menu="openContextMenu"
                     />
                   </ul>
                 </li>
@@ -955,7 +1339,7 @@ export default {
           <!-- Ayuda discreta de navegación -->
           <div class="pointer-events-none absolute bottom-3 right-3 hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 backdrop-blur-sm border border-charcoal-200/80 text-[10px] text-charcoal-500 shadow-2xs">
             <i class="ph ph-hand-grabbing text-xs text-charcoal-400"></i>
-            <span>Arrastra para moverte · Rueda o pellizco para zoom · Doble clic para acercar</span>
+            <span>Arrastra para moverte · Rueda para zoom · Clic derecho en un área para descargar sub-organigrama</span>
           </div>
         </div>
 
@@ -1110,6 +1494,35 @@ export default {
             </button>
           </div>
         </div>
+      </div>
+
+      <!-- MENÚ CONTEXTUAL (CLIC DERECHO EN ÁREA) -->
+      <div
+        v-if="contextMenu"
+        @click.stop
+        :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
+        class="fixed z-[70] w-60 bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-1.5 text-xs animate-in fade-in duration-100">
+        <div class="px-3 py-2 border-b border-charcoal-100 mb-1">
+          <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400 block truncate">
+            {{ contextMenu.node?.nombre }}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          @click="downloadAreaOrgSvg(contextMenu.node)"
+          class="w-full text-left px-3 py-2 rounded-xl hover:bg-charcoal-100 text-charcoal-900 font-semibold flex items-center gap-2.5 transition-colors cursor-pointer">
+          <i class="ph ph-download-simple text-sm text-charcoal-500 shrink-0"></i>
+          <span>Descargar sub-organigrama (SVG)</span>
+        </button>
+
+        <button
+          type="button"
+          @click="openHierarchyEditor(contextMenu.node); closeContextMenu()"
+          class="w-full text-left px-3 py-2 rounded-xl hover:bg-charcoal-100 text-charcoal-800 font-semibold flex items-center gap-2.5 transition-colors cursor-pointer">
+          <i class="ph ph-sliders-horizontal text-sm text-charcoal-500 shrink-0"></i>
+          <span>Configurar jerarquía</span>
+        </button>
       </div>
 
     </div>
