@@ -1,8 +1,7 @@
-// Component: ModalOrgChart
-// Modal interactivo de Organigrama Jerárquico por Empresa (Árbol + Lista + Editor Rápido de Jerarquía)
+// Component: ViewOrgChart
+// Vista completa de módulo para el Organigrama Jerárquico por Empresa (Árbol con empleados desplegados en ramas + Lista + Editor de Jerarquía)
 
 import { ref, computed, watch, onMounted } from 'vue';
-import ModalBase from './ModalBase.js';
 import { useViewport } from '../composables/useViewport.js';
 
 function getInitials(name) {
@@ -11,6 +10,15 @@ function getInitials(name) {
     return (parts[0][0] + parts[1][0]).toUpperCase();
   }
   return (parts[0] || 'AC').slice(0, 2).toUpperCase();
+}
+
+function memberMatchesQuery(member, q) {
+  if (!q || !member) return false;
+  return (
+    String(member.nombre || '').toLowerCase().includes(q) ||
+    String(member.puesto || '').toLowerCase().includes(q) ||
+    String(member.codigo_empleado || '').toLowerCase().includes(q)
+  );
 }
 
 function nodeMatchesQuery(node, q) {
@@ -45,7 +53,7 @@ const OrgChartNode = {
   },
   emits: ['edit-hierarchy'],
   setup(props) {
-    const membersOpen = ref((props.node.miembros || []).length > 0 && (props.node.miembros || []).length <= 5);
+    const membersOpen = ref(false);
     const childrenOpen = ref(true);
 
     const normalizedQuery = computed(() => String(props.searchQuery || '').trim().toLowerCase());
@@ -63,11 +71,13 @@ const OrgChartNode = {
         String(props.node.jefe?.nombre || '').toLowerCase().includes(q) ||
         String(props.node.jefe?.puesto || '').toLowerCase().includes(q);
       if (areaOrBossMatch) return members;
-      return members.filter(m =>
-        String(m.nombre || '').toLowerCase().includes(q) ||
-        String(m.puesto || '').toLowerCase().includes(q) ||
-        String(m.codigo_empleado || '').toLowerCase().includes(q)
-      );
+      return members.filter(m => memberMatchesQuery(m, q));
+    });
+
+    const hasTreeBranch = computed(() => {
+      const showMembers = membersOpen.value && filteredMembers.value.length > 0;
+      const showChildren = childrenOpen.value && (props.node.children || []).length > 0;
+      return showMembers || showChildren;
     });
 
     watch(normalizedQuery, (q) => {
@@ -75,13 +85,7 @@ const OrgChartNode = {
       if (hasBranchMatch.value) {
         childrenOpen.value = true;
       }
-      if (
-        (props.node.miembros || []).some(m =>
-          String(m.nombre || '').toLowerCase().includes(q) ||
-          String(m.puesto || '').toLowerCase().includes(q) ||
-          String(m.codigo_empleado || '').toLowerCase().includes(q)
-        )
-      ) {
+      if ((props.node.miembros || []).some(m => memberMatchesQuery(m, q))) {
         membersOpen.value = true;
       }
     });
@@ -95,12 +99,18 @@ const OrgChartNode = {
       membersOpen.value = false;
     });
 
+    function isMemberHighlighted(m) {
+      return Boolean(normalizedQuery.value && memberMatchesQuery(m, normalizedQuery.value));
+    }
+
     return {
       membersOpen,
       childrenOpen,
       normalizedQuery,
       isDirectMatch,
       filteredMembers,
+      hasTreeBranch,
+      isMemberHighlighted,
       getInitials
     };
   },
@@ -108,7 +118,7 @@ const OrgChartNode = {
     <li v-if="mode === 'tree'">
       <div
         @mousedown.stop
-        class="w-[272px] bg-white rounded-2xl border transition-all text-left flex flex-col overflow-hidden"
+        class="w-[264px] bg-white rounded-2xl border transition-all text-left flex flex-col overflow-hidden"
         :class="isDirectMatch
           ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
           : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
@@ -140,7 +150,7 @@ const OrgChartNode = {
         </div>
 
         <!-- Bloque Jefe de Área -->
-        <div class="p-3 space-y-2.5">
+        <div class="p-3">
           <div
             v-if="node.jefe"
             class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200/80 flex items-center gap-2.5">
@@ -173,77 +183,93 @@ const OrgChartNode = {
               Asignar
             </button>
           </div>
+        </div>
 
-          <!-- Lista colapsable de colaboradores -->
-          <div v-if="(node.miembros || []).length > 0" class="pt-1 border-t border-charcoal-100">
-            <button
-              type="button"
-              @click.stop="membersOpen = !membersOpen"
-              class="w-full py-1 px-1 flex items-center justify-between text-[11px] font-semibold text-charcoal-700 hover:text-charcoal-900 cursor-pointer">
-              <span class="flex items-center gap-1.5">
-                <i class="ph ph-users text-xs text-charcoal-400"></i>
-                <span>Equipo directo ({{ filteredMembers.length }})</span>
-              </span>
-              <i class="ph ph-caret-down text-xs text-charcoal-400 transition-transform duration-150" :class="{ 'rotate-180': membersOpen }"></i>
-            </button>
+        <!-- Barra inferior de acciones de despliegue en el árbol -->
+        <div
+          v-if="(node.miembros || []).length > 0 || (node.children || []).length > 0"
+          class="px-3 pb-3 flex items-center gap-1.5">
+          <button
+            v-if="(node.miembros || []).length > 0"
+            type="button"
+            @click.stop="membersOpen = !membersOpen"
+            class="flex-1 py-1.5 px-2.5 rounded-xl text-[10px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors border"
+            :class="membersOpen
+              ? 'bg-[#18181B] text-white border-[#18181B]'
+              : 'bg-charcoal-50 hover:bg-charcoal-100 text-charcoal-800 border-charcoal-200/80'">
+            <i class="ph ph-users text-xs"></i>
+            <span>{{ membersOpen ? 'Ocultar' : 'Ver' }} equipo ({{ filteredMembers.length }})</span>
+            <i class="ph text-[10px]" :class="membersOpen ? 'ph-caret-up' : 'ph-caret-down'"></i>
+          </button>
 
-            <div v-if="membersOpen" class="mt-1.5 space-y-1 max-h-44 overflow-y-auto pr-0.5">
-              <div
-                v-for="m in filteredMembers"
-                :key="'m-' + m.id"
-                class="px-2 py-1.5 rounded-lg bg-charcoal-50/70 hover:bg-charcoal-100/70 flex items-center gap-2 transition-colors">
-                <div class="w-6 h-6 rounded-full bg-charcoal-200/80 text-charcoal-800 text-[9px] font-bold flex items-center justify-center shrink-0">
+          <button
+            v-if="(node.children || []).length > 0"
+            type="button"
+            @click.stop="childrenOpen = !childrenOpen"
+            class="py-1.5 px-2.5 rounded-xl text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors border"
+            :class="childrenOpen
+              ? 'bg-charcoal-100 text-charcoal-900 border-charcoal-300'
+              : 'bg-white hover:bg-charcoal-50 text-charcoal-600 border-charcoal-200'"
+            :title="childrenOpen ? 'Ocultar sub-áreas' : 'Mostrar sub-áreas'">
+            <i class="ph text-xs" :class="childrenOpen ? 'ph-minus-circle' : 'ph-plus-circle'"></i>
+            <span>Sub-áreas ({{ node.children.length }})</span>
+          </button>
+        </div>
+
+        <div
+          v-else
+          class="px-3 pb-2.5 text-[10px] text-charcoal-400 text-center">
+          Sin colaboradores adicionales
+        </div>
+      </div>
+
+      <!-- RAMA HIJA: Colaboradores del área como nodos hoja del árbol + Sub-áreas -->
+      <ul v-if="hasTreeBranch">
+        <template v-if="membersOpen && filteredMembers.length > 0">
+          <li v-for="m in filteredMembers" :key="'tree-m-' + node.id + '-' + m.id">
+            <div
+              @mousedown.stop
+              class="w-[192px] bg-white rounded-2xl border p-3 transition-all text-left"
+              :class="isMemberHighlighted(m)
+                ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
+                : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
+              <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-full bg-charcoal-100 text-charcoal-800 text-[11px] font-bold flex items-center justify-center shrink-0">
                   {{ getInitials(m.nombre) }}
                 </div>
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[11px] font-semibold text-charcoal-900 truncate">{{ m.nombre }}</span>
+                    <span class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</span>
                     <span
                       class="w-1.5 h-1.5 rounded-full shrink-0"
                       :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"
                       :title="m.estado"></span>
                   </div>
-                  <div class="flex items-center justify-between gap-1 text-[10px] text-charcoal-500">
-                    <span class="truncate">{{ m.puesto }}</span>
-                    <span class="mono-code text-[9px] text-charcoal-400 shrink-0">{{ m.codigo_empleado }}</span>
-                  </div>
+                  <p class="text-[11px] text-charcoal-600 truncate" :title="m.puesto">{{ m.puesto }}</p>
+                  <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ m.codigo_empleado }}</span>
                 </div>
               </div>
             </div>
-          </div>
+          </li>
+        </template>
 
-          <div v-else class="pt-1 border-t border-charcoal-100 text-[10px] text-charcoal-400 text-center py-0.5">
-            Sin colaboradores adicionales en el área
-          </div>
-        </div>
-
-        <!-- Botón de colapso de sub-áreas -->
-        <button
-          v-if="(node.children || []).length > 0"
-          type="button"
-          @click.stop="childrenOpen = !childrenOpen"
-          class="w-full py-1.5 px-3 bg-charcoal-50 hover:bg-charcoal-100 border-t border-charcoal-100 text-[10px] font-bold text-charcoal-600 flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
-          <i class="ph text-xs" :class="childrenOpen ? 'ph-minus-circle' : 'ph-plus-circle'"></i>
-          <span>{{ childrenOpen ? 'Ocultar' : 'Mostrar' }} {{ node.children.length }} sub-área(s)</span>
-        </button>
-      </div>
-
-      <ul v-if="(node.children || []).length > 0 && childrenOpen">
-        <OrgChartNode
-          v-for="ch in node.children"
-          :key="'tree-ch-' + ch.id"
-          :node="ch"
-          mode="tree"
-          :search-query="searchQuery"
-          :expand-signal="expandSignal"
-          :collapse-signal="collapseSignal"
-          :show-branch-badge="showBranchBadge"
-          @edit-hierarchy="$emit('edit-hierarchy', $event)"
-        />
+        <template v-if="childrenOpen && (node.children || []).length > 0">
+          <OrgChartNode
+            v-for="ch in node.children"
+            :key="'tree-ch-' + ch.id"
+            :node="ch"
+            mode="tree"
+            :search-query="searchQuery"
+            :expand-signal="expandSignal"
+            :collapse-signal="collapseSignal"
+            :show-branch-badge="showBranchBadge"
+            @edit-hierarchy="$emit('edit-hierarchy', $event)"
+          />
+        </template>
       </ul>
     </li>
 
-    <!-- MODO LISTA JERÁRQUICA (Móvil y vista compacta) -->
+    <!-- MODO LISTA JERÁRQUICA (Móvil y vista alternativa) -->
     <div v-else class="space-y-2.5">
       <div
         class="bg-white rounded-2xl border transition-all overflow-hidden"
@@ -300,42 +326,48 @@ const OrgChartNode = {
             </button>
           </div>
 
-          <div v-if="(node.miembros || []).length > 0" class="pt-1 border-t border-charcoal-100">
+          <div v-if="(node.miembros || []).length > 0" class="pt-1">
             <button
               type="button"
               @click="membersOpen = !membersOpen"
-              class="w-full py-1.5 flex items-center justify-between text-xs font-semibold text-charcoal-700 cursor-pointer">
-              <span class="flex items-center gap-1.5">
-                <i class="ph ph-users text-sm text-charcoal-400"></i>
-                <span>Equipo directo ({{ filteredMembers.length }})</span>
-              </span>
-              <i class="ph ph-caret-down text-xs text-charcoal-400 transition-transform" :class="{ 'rotate-180': membersOpen }"></i>
+              class="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border transition-colors"
+              :class="membersOpen
+                ? 'bg-[#18181B] text-white border-[#18181B]'
+                : 'bg-charcoal-50 hover:bg-charcoal-100 text-charcoal-800 border-charcoal-200'">
+              <i class="ph ph-users text-sm"></i>
+              <span>{{ membersOpen ? 'Ocultar' : 'Ver' }} equipo ({{ filteredMembers.length }})</span>
+              <i class="ph text-xs" :class="membersOpen ? 'ph-caret-up' : 'ph-caret-down'"></i>
             </button>
+          </div>
+        </div>
+      </div>
 
-            <div v-if="membersOpen" class="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              <div
-                v-for="m in filteredMembers"
-                :key="'ml-' + m.id"
-                class="px-2.5 py-2 rounded-xl bg-charcoal-50/80 flex items-center gap-2">
-                <div class="w-7 h-7 rounded-full bg-charcoal-200 text-charcoal-800 text-[10px] font-bold flex items-center justify-center shrink-0">
-                  {{ getInitials(m.nombre) }}
-                </div>
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-1.5">
-                    <span class="text-xs font-semibold text-charcoal-900 truncate">{{ m.nombre }}</span>
-                    <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"></span>
-                  </div>
-                  <div class="flex items-center justify-between gap-1 text-[10px] text-charcoal-500">
-                    <span class="truncate">{{ m.puesto }}</span>
-                    <span class="mono-code text-charcoal-400 shrink-0">{{ m.codigo_empleado }}</span>
-                  </div>
-                </div>
-              </div>
+      <!-- Rama indentada de colaboradores del área -->
+      <div
+        v-if="membersOpen && filteredMembers.length > 0"
+        class="pl-4 sm:pl-6 ml-3 border-l-2 border-charcoal-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        <div
+          v-for="m in filteredMembers"
+          :key="'ml-' + node.id + '-' + m.id"
+          class="p-2.5 rounded-2xl bg-white border flex items-center gap-2.5"
+          :class="isMemberHighlighted(m) ? 'border-charcoal-900 ring-1 ring-charcoal-900/15' : 'border-charcoal-200'">
+          <div class="w-7 h-7 rounded-full bg-charcoal-100 text-charcoal-800 text-[10px] font-bold flex items-center justify-center shrink-0">
+            {{ getInitials(m.nombre) }}
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5">
+              <span class="text-xs font-bold text-charcoal-900 truncate">{{ m.nombre }}</span>
+              <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"></span>
+            </div>
+            <div class="flex items-center justify-between gap-1 text-[10px] text-charcoal-500">
+              <span class="truncate">{{ m.puesto }}</span>
+              <span class="mono-code text-charcoal-400 shrink-0">{{ m.codigo_empleado }}</span>
             </div>
           </div>
         </div>
       </div>
 
+      <!-- Sub-áreas en modo lista -->
       <div v-if="(node.children || []).length > 0" class="pl-4 sm:pl-6 ml-3 border-l-2 border-charcoal-200 space-y-2.5">
         <OrgChartNode
           v-for="ch in node.children"
@@ -354,15 +386,14 @@ const OrgChartNode = {
 };
 
 export default {
-  name: 'ModalOrgChart',
+  name: 'ViewOrgChart',
   components: {
-    ModalBase,
     OrgChartNode
   },
   props: {
     company: { type: Object, required: true }
   },
-  emits: ['close', 'updated', 'toast'],
+  emits: ['back', 'updated', 'toast'],
   setup(props, { emit }) {
     const { isMobile } = useViewport();
     const isLoading = ref(true);
@@ -436,7 +467,7 @@ export default {
     }
 
     function zoomOut() {
-      zoom.value = Math.max(0.55, Number((zoom.value - 0.1).toFixed(2)));
+      zoom.value = Math.max(0.5, Number((zoom.value - 0.1).toFixed(2)));
     }
 
     function onCanvasPointerDown(e) {
@@ -589,24 +620,40 @@ export default {
     };
   },
   template: `
-    <ModalBase
-      :title="'Organigrama · ' + (company?.nombre || 'Empresa')"
-      subtitle="Estructura jerárquica por áreas, jefes designados y colaboradores."
-      size="wide"
-      :hideFooter="true"
-      @close="$emit('close')">
+    <div class="w-full flex-1 flex flex-col gap-4 min-h-0 text-xs animate-in fade-in duration-150">
 
-      <div class="space-y-4 text-xs">
+      <!-- CABECERA DEL MÓDULO CON BOTÓN VOLVER + FILTROS -->
+      <div class="bg-white rounded-3xl px-4 sm:px-6 py-4 border border-charcoal-200 shadow-sm space-y-3.5 shrink-0">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div class="flex items-start sm:items-center gap-3 min-w-0">
+            <button
+              type="button"
+              @click="$emit('back')"
+              class="min-h-[40px] px-3.5 py-2 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-900 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0">
+              <i class="ph ph-arrow-left text-sm"></i>
+              <span>Volver</span>
+            </button>
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <i class="ph ph-tree-structure text-lg text-charcoal-400 shrink-0"></i>
+                <h3 class="text-sm sm:text-base font-bold text-charcoal-900 truncate">
+                  Organigrama · {{ company?.nombre || 'Empresa' }}
+                </h3>
+              </div>
+              <p class="text-[11px] text-charcoal-500 mt-0.5 truncate">
+                {{ company?.industria || 'Estructura organizacional' }}
+                <span v-if="company?.codigo_invitacion"> · Código <b class="mono-code text-charcoal-700">{{ company.codigo_invitacion }}</b></span>
+              </p>
+            </div>
+          </div>
 
-        <!-- BARRA SUPERIOR: MÉTRICAS Y CONTROLES -->
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-offwhite p-3.5 rounded-2xl border border-charcoal-200/80">
           <!-- Pills de resumen -->
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="px-3 py-1 rounded-full bg-white border border-charcoal-200 font-bold text-charcoal-900 mono-code text-[11px] inline-flex items-center gap-1.5">
+            <span class="px-3 py-1 rounded-full bg-offwhite border border-charcoal-200 font-bold text-charcoal-900 mono-code text-[11px] inline-flex items-center gap-1.5">
               <i class="ph ph-users text-sm text-charcoal-400"></i>
               {{ stats.total_empleados }} colaboradores
             </span>
-            <span class="px-3 py-1 rounded-full bg-white border border-charcoal-200 font-bold text-charcoal-900 mono-code text-[11px] inline-flex items-center gap-1.5">
+            <span class="px-3 py-1 rounded-full bg-offwhite border border-charcoal-200 font-bold text-charcoal-900 mono-code text-[11px] inline-flex items-center gap-1.5">
               <i class="ph ph-tree-structure text-sm text-charcoal-400"></i>
               {{ stats.total_areas }} áreas
             </span>
@@ -614,31 +661,33 @@ export default {
               class="px-3 py-1 rounded-full font-bold mono-code text-[11px] inline-flex items-center gap-1.5 border"
               :class="stats.total_areas > 0 && stats.areas_con_jefe === stats.total_areas
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                : 'bg-white text-charcoal-700 border-charcoal-200'">
+                : 'bg-offwhite text-charcoal-700 border-charcoal-200'">
               <i class="ph ph-user-check text-sm"></i>
               {{ stats.areas_con_jefe }}/{{ stats.total_areas }} con jefe
             </span>
           </div>
+        </div>
 
-          <!-- Buscador + Filtro Sucursal + Switch Vista -->
+        <!-- Barra de búsqueda, sucursal y modo de visualización -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-charcoal-100">
+          <div class="relative flex-1 sm:max-w-sm">
+            <i class="ph ph-magnifying-glass text-sm text-charcoal-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+            <input
+              v-model="searchQuery"
+              type="text"
+              placeholder="Buscar colaborador, puesto o área..."
+              class="w-full h-9 pl-8 pr-7 rounded-xl border border-charcoal-200 bg-offwhite focus:bg-white text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900 transition-colors" />
+            <button
+              v-if="searchQuery"
+              type="button"
+              @click="searchQuery = ''"
+              aria-label="Limpiar búsqueda"
+              class="absolute right-2 top-1/2 -translate-y-1/2 text-charcoal-400 hover:text-charcoal-700 cursor-pointer">
+              <i class="ph ph-x text-xs"></i>
+            </button>
+          </div>
+
           <div class="flex flex-wrap items-center gap-2">
-            <div class="relative flex-1 sm:flex-initial min-w-[200px]">
-              <i class="ph ph-magnifying-glass text-sm text-charcoal-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-              <input
-                v-model="searchQuery"
-                type="text"
-                placeholder="Buscar persona, puesto o área..."
-                class="w-full h-9 pl-8 pr-7 rounded-xl border border-charcoal-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
-              <button
-                v-if="searchQuery"
-                type="button"
-                @click="searchQuery = ''"
-                aria-label="Limpiar búsqueda"
-                class="absolute right-2 top-1/2 -translate-y-1/2 text-charcoal-400 hover:text-charcoal-700 cursor-pointer">
-                <i class="ph ph-x text-xs"></i>
-              </button>
-            </div>
-
             <select
               v-if="sucursales.length > 1"
               v-model.number="selectedBranchId"
@@ -670,100 +719,101 @@ export default {
             </div>
           </div>
         </div>
+      </div>
 
-        <!-- CONTENIDO PRINCIPAL -->
-        <div v-if="isLoading" class="py-16 flex flex-col items-center justify-center text-charcoal-400 gap-2">
-          <i class="ph ph-spinner-gap text-3xl animate-spin"></i>
-          <span class="text-xs font-medium">Construyendo organigrama...</span>
+      <!-- CONTENIDO PRINCIPAL -->
+      <div v-if="isLoading" class="flex-1 min-h-[360px] bg-white rounded-3xl border border-charcoal-200 shadow-sm flex flex-col items-center justify-center text-charcoal-400 gap-2">
+        <i class="ph ph-spinner-gap text-3xl animate-spin"></i>
+        <span class="text-xs font-medium">Construyendo organigrama...</span>
+      </div>
+
+      <div v-else-if="errorMsg" class="p-6 rounded-3xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <i class="ph ph-warning-circle text-lg text-rose-600 shrink-0"></i>
+          <span class="font-medium">{{ errorMsg }}</span>
         </div>
+        <button
+          type="button"
+          @click="loadOrgChart"
+          class="px-3.5 py-1.5 rounded-full bg-white border border-rose-200 text-rose-800 font-bold text-xs cursor-pointer">
+          Reintentar
+        </button>
+      </div>
 
-        <div v-else-if="errorMsg" class="p-6 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center justify-between gap-3">
-          <div class="flex items-center gap-2.5">
-            <i class="ph ph-warning-circle text-lg text-rose-600 shrink-0"></i>
-            <span class="font-medium">{{ errorMsg }}</span>
-          </div>
-          <button
-            type="button"
-            @click="loadOrgChart"
-            class="px-3.5 py-1.5 rounded-full bg-white border border-rose-200 text-rose-800 font-bold text-xs cursor-pointer">
-            Reintentar
-          </button>
-        </div>
+      <div v-else-if="!treeRoots.length" class="flex-1 min-h-[360px] p-10 rounded-3xl bg-white border border-charcoal-200 shadow-sm text-center flex flex-col items-center justify-center">
+        <i class="ph ph-tree-structure text-4xl text-charcoal-300 mb-2"></i>
+        <h4 class="text-sm font-bold text-charcoal-900">Aún no hay áreas registradas para armar el organigrama</h4>
+        <p class="text-xs text-charcoal-500 mt-1 max-w-md">
+          Crea las áreas de la empresa en el apartado "Áreas y Turnos" y selecciona al empleado responsable de cada una.
+        </p>
+      </div>
 
-        <div v-else-if="!treeRoots.length" class="p-10 rounded-3xl bg-offwhite border border-charcoal-200 text-center flex flex-col items-center justify-center">
-          <i class="ph ph-tree-structure text-4xl text-charcoal-300 mb-2"></i>
-          <h4 class="text-sm font-bold text-charcoal-900">Aún no hay áreas registradas para armar el organigrama</h4>
-          <p class="text-xs text-charcoal-500 mt-1 max-w-md">
-            Crea las áreas de la empresa en el apartado "Áreas y Turnos" y selecciona al empleado responsable de cada una.
-          </p>
-        </div>
+      <template v-else>
+        <!-- VISTA ÁRBOL A PANTALLA COMPLETA DEL MÓDULO -->
+        <div
+          v-if="viewMode === 'tree'"
+          class="flex-1 min-h-[520px] h-[calc(100dvh-250px)] relative rounded-3xl border border-charcoal-200 org-canvas-dots shadow-sm overflow-hidden flex flex-col select-none"
+          :class="isDragging ? 'cursor-grabbing' : 'cursor-grab'"
+          @mousedown="onCanvasPointerDown"
+          @mousemove="onCanvasPointerMove"
+          @mouseup="onCanvasPointerUp"
+          @mouseleave="onCanvasPointerUp">
 
-        <template v-else>
-          <!-- VISTA ÁRBOL INTERACTIVO -->
-          <div
-            v-if="viewMode === 'tree'"
-            class="relative rounded-3xl border border-charcoal-200 org-canvas-dots overflow-hidden select-none"
-            :class="isDragging ? 'cursor-grabbing' : 'cursor-grab'"
-            style="min-height: 440px; max-height: 62vh;"
-            @mousedown="onCanvasPointerDown"
-            @mousemove="onCanvasPointerMove"
-            @mouseup="onCanvasPointerUp"
-            @mouseleave="onCanvasPointerUp">
-
-            <!-- Controles flotantes de zoom / equipos -->
-            <div class="sticky top-3 left-3 right-3 z-10 px-3 pt-3 flex items-center justify-between gap-2 pointer-events-none">
-              <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm pointer-events-auto">
-                <button
-                  type="button"
-                  @click="expandSignal++"
-                  class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
-                  <i class="ph ph-arrows-out-simple text-xs"></i>
-                  <span>Expandir equipos</span>
-                </button>
-                <button
-                  type="button"
-                  @click="collapseSignal++"
-                  class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
-                  <i class="ph ph-arrows-in-simple text-xs"></i>
-                  <span>Contraer</span>
-                </button>
-              </div>
-
-              <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm pointer-events-auto">
-                <button
-                  type="button"
-                  @click="zoomOut"
-                  aria-label="Alejar"
-                  class="w-7 h-7 rounded-full hover:bg-charcoal-100 text-charcoal-700 flex items-center justify-center cursor-pointer">
-                  <i class="ph ph-minus text-xs"></i>
-                </button>
-                <span class="px-1.5 text-[11px] mono-code font-bold text-charcoal-800">{{ Math.round(zoom * 100) }}%</span>
-                <button
-                  type="button"
-                  @click="zoomIn"
-                  aria-label="Acercar"
-                  class="w-7 h-7 rounded-full hover:bg-charcoal-100 text-charcoal-700 flex items-center justify-center cursor-pointer">
-                  <i class="ph ph-plus text-xs"></i>
-                </button>
-                <button
-                  type="button"
-                  @click="resetViewport"
-                  title="Restablecer vista"
-                  class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer">
-                  Centrar
-                </button>
-              </div>
+          <!-- Controles flotantes -->
+          <div class="px-4 pt-3.5 pb-1 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10 shrink-0">
+            <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm pointer-events-auto">
+              <button
+                type="button"
+                @click="expandSignal++"
+                class="px-3 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
+                <i class="ph ph-arrows-out-simple text-xs"></i>
+                <span>Expandir equipos</span>
+              </button>
+              <button
+                type="button"
+                @click="collapseSignal++"
+                class="px-3 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
+                <i class="ph ph-arrows-in-simple text-xs"></i>
+                <span>Contraer equipos</span>
+              </button>
             </div>
 
-            <!-- Lienzo desplazable con zoom -->
-            <div class="overflow-auto p-6 pb-10 flex justify-center min-h-[380px]">
-              <div
-                class="org-tree origin-top transition-transform duration-100"
-                :style="{ transform: 'translate(' + panX + 'px, ' + panY + 'px) scale(' + zoom + ')' }">
+            <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm pointer-events-auto">
+              <button
+                type="button"
+                @click="zoomOut"
+                aria-label="Alejar"
+                class="w-7 h-7 rounded-full hover:bg-charcoal-100 text-charcoal-700 flex items-center justify-center cursor-pointer">
+                <i class="ph ph-minus text-xs"></i>
+              </button>
+              <span class="px-1.5 text-[11px] mono-code font-bold text-charcoal-800">{{ Math.round(zoom * 100) }}%</span>
+              <button
+                type="button"
+                @click="zoomIn"
+                aria-label="Acercar"
+                class="w-7 h-7 rounded-full hover:bg-charcoal-100 text-charcoal-700 flex items-center justify-center cursor-pointer">
+                <i class="ph ph-plus text-xs"></i>
+              </button>
+              <button
+                type="button"
+                @click="resetViewport"
+                title="Restablecer vista"
+                class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer">
+                Centrar
+              </button>
+            </div>
+          </div>
 
-                <!-- Cabecera de Empresa en la cima -->
-                <div class="flex flex-col items-center">
-                  <div class="px-5 py-3 rounded-2xl bg-[#18181B] text-white shadow-sm flex items-center gap-3">
+          <!-- Lienzo desplazable con nodo Empresa raíz y ramas -->
+          <div class="flex-1 overflow-auto p-6 sm:p-8 flex justify-center items-start">
+            <div
+              class="org-tree origin-top transition-transform duration-100"
+              :style="{ transform: 'translate(' + panX + 'px, ' + panY + 'px) scale(' + zoom + ')' }">
+              <ul>
+                <li>
+                  <div
+                    @mousedown.stop
+                    class="px-5 py-3 rounded-2xl bg-[#18181B] text-white shadow-sm flex items-center gap-3">
                     <div class="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0">
                       <i class="ph ph-buildings text-base text-white"></i>
                     </div>
@@ -774,91 +824,89 @@ export default {
                       </div>
                     </div>
                   </div>
-                  <div class="w-[1.5px] h-5 bg-charcoal-300"></div>
-                </div>
 
-                <ul>
-                  <OrgChartNode
-                    v-for="root in treeRoots"
-                    :key="'tree-root-' + root.id"
-                    :node="root"
-                    mode="tree"
-                    :search-query="searchQuery"
-                    :expand-signal="expandSignal"
-                    :collapse-signal="collapseSignal"
-                    :show-branch-badge="showBranchBadge"
-                    @edit-hierarchy="openHierarchyEditor"
-                  />
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          <!-- VISTA LISTA JERÁRQUICA -->
-          <div v-else class="space-y-3">
-            <div class="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                @click="expandSignal++"
-                class="px-3 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-semibold cursor-pointer">
-                Expandir equipos
-              </button>
-              <button
-                type="button"
-                @click="collapseSignal++"
-                class="px-3 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-semibold cursor-pointer">
-                Contraer
-              </button>
-            </div>
-
-            <OrgChartNode
-              v-for="root in treeRoots"
-              :key="'list-root-' + root.id"
-              :node="root"
-              mode="list"
-              :search-query="searchQuery"
-              :expand-signal="expandSignal"
-              :collapse-signal="collapseSignal"
-              :show-branch-badge="showBranchBadge"
-              @edit-hierarchy="openHierarchyEditor"
-            />
-          </div>
-        </template>
-
-        <!-- PERSONAL SIN ÁREA ASIGNADA -->
-        <div v-if="!isLoading && unassignedEmployees.length > 0" class="rounded-2xl bg-offwhite border border-charcoal-200 overflow-hidden">
-          <button
-            type="button"
-            @click="showUnassigned = !showUnassigned"
-            class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-charcoal-100/50 transition-colors cursor-pointer">
-            <div class="flex items-center gap-2 min-w-0">
-              <i class="ph ph-user-circle-dashed text-base text-amber-600 shrink-0"></i>
-              <span class="text-xs font-bold text-charcoal-900">Colaboradores sin área vinculada ({{ unassignedEmployees.length }})</span>
-            </div>
-            <i class="ph ph-caret-down text-xs text-charcoal-500 transition-transform" :class="{ 'rotate-180': showUnassigned }"></i>
-          </button>
-
-          <div v-if="showUnassigned" class="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            <div
-              v-for="emp in unassignedEmployees"
-              :key="'unassigned-' + emp.id"
-              class="p-2.5 rounded-xl bg-white border border-charcoal-200 flex items-center gap-2.5">
-              <div class="w-7 h-7 rounded-full bg-charcoal-100 text-charcoal-700 text-[10px] font-bold flex items-center justify-center shrink-0">
-                {{ getInitials(emp.nombre) }}
-              </div>
-              <div class="min-w-0 flex-1">
-                <p class="text-xs font-bold text-charcoal-900 truncate">{{ emp.nombre }}</p>
-                <p class="text-[10px] text-charcoal-500 truncate">
-                  {{ emp.puesto }} · <span class="mono-code">{{ emp.codigo_empleado }}</span>
-                </p>
-              </div>
+                  <ul>
+                    <OrgChartNode
+                      v-for="root in treeRoots"
+                      :key="'tree-root-' + root.id"
+                      :node="root"
+                      mode="tree"
+                      :search-query="searchQuery"
+                      :expand-signal="expandSignal"
+                      :collapse-signal="collapseSignal"
+                      :show-branch-badge="showBranchBadge"
+                      @edit-hierarchy="openHierarchyEditor"
+                    />
+                  </ul>
+                </li>
+              </ul>
             </div>
           </div>
         </div>
 
+        <!-- VISTA LISTA JERÁRQUICA -->
+        <div v-else class="space-y-3">
+          <div class="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              @click="expandSignal++"
+              class="px-3.5 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-semibold cursor-pointer">
+              Expandir equipos
+            </button>
+            <button
+              type="button"
+              @click="collapseSignal++"
+              class="px-3.5 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-semibold cursor-pointer">
+              Contraer equipos
+            </button>
+          </div>
+
+          <OrgChartNode
+            v-for="root in treeRoots"
+            :key="'list-root-' + root.id"
+            :node="root"
+            mode="list"
+            :search-query="searchQuery"
+            :expand-signal="expandSignal"
+            :collapse-signal="collapseSignal"
+            :show-branch-badge="showBranchBadge"
+            @edit-hierarchy="openHierarchyEditor"
+          />
+        </div>
+      </template>
+
+      <!-- PERSONAL SIN ÁREA ASIGNADA -->
+      <div v-if="!isLoading && unassignedEmployees.length > 0" class="rounded-2xl bg-white border border-charcoal-200 shadow-2xs overflow-hidden shrink-0">
+        <button
+          type="button"
+          @click="showUnassigned = !showUnassigned"
+          class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-offwhite transition-colors cursor-pointer">
+          <div class="flex items-center gap-2 min-w-0">
+            <i class="ph ph-user-circle-dashed text-base text-amber-600 shrink-0"></i>
+            <span class="text-xs font-bold text-charcoal-900">Colaboradores sin área vinculada ({{ unassignedEmployees.length }})</span>
+          </div>
+          <i class="ph ph-caret-down text-xs text-charcoal-500 transition-transform" :class="{ 'rotate-180': showUnassigned }"></i>
+        </button>
+
+        <div v-if="showUnassigned" class="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          <div
+            v-for="emp in unassignedEmployees"
+            :key="'unassigned-' + emp.id"
+            class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200 flex items-center gap-2.5">
+            <div class="w-7 h-7 rounded-full bg-charcoal-100 text-charcoal-700 text-[10px] font-bold flex items-center justify-center shrink-0">
+              {{ getInitials(emp.nombre) }}
+            </div>
+            <div class="min-w-0 flex-1">
+              <p class="text-xs font-bold text-charcoal-900 truncate">{{ emp.nombre }}</p>
+              <p class="text-[10px] text-charcoal-500 truncate">
+                {{ emp.puesto }} · <span class="mono-code">{{ emp.codigo_empleado }}</span>
+              </p>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <!-- SUB-MODAL DE EDICIÓN RÁPIDA DE JERARQUÍA DE ÁREA -->
+      <!-- SUB-MODAL COMPACTO DE EDICIÓN RÁPIDA DE JERARQUÍA DE ÁREA -->
       <div
         v-if="editingArea"
         class="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-[2px] p-0 sm:p-4"
@@ -954,6 +1002,6 @@ export default {
         </div>
       </div>
 
-    </ModalBase>
+    </div>
   `
 };

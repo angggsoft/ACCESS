@@ -4,7 +4,7 @@
 
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import ModalBase, { morphCollapseHooks } from './ModalBase.js';
-import ModalOrgChart from './ModalOrgChart.js';
+import ViewOrgChart from './ViewOrgChart.js';
 import ScheduleBlocksEditor from './ScheduleBlocksEditor.js';
 import { confirmDialog } from './ModalConfirm.js';
 import { useViewport } from '../composables/useViewport.js';
@@ -15,7 +15,7 @@ export default {
   name: 'ViewAreas',
   components: {
     ModalBase,
-    ModalOrgChart,
+    ViewOrgChart,
     ScheduleBlocksEditor,
     ViewAreasDesktop,
     ViewAreasMobile
@@ -105,6 +105,7 @@ export default {
 
     function setSection(section) {
       feedback.value = { type: '', message: '' };
+      orgChartCompany.value = null;
       if (section === 'crear' || section === 'nueva_empresa') {
         activeSection.value = 'nueva_empresa';
       } else if (section === 'agregar_sucursal') {
@@ -1053,9 +1054,17 @@ export default {
     };
   },
   template: `
-    <div class="w-full flex-1 flex flex-col">
+    <div class="w-full flex-1 flex flex-col min-h-0">
+      <ViewOrgChart
+        v-if="orgChartCompany"
+        :company="orgChartCompany"
+        @back="closeOrgChart"
+        @updated="handleOrgChartUpdated"
+        @toast="(msg, type) => $emit('toast', msg, type)"
+      />
+
       <ViewAreasDesktop
-        v-if="isDesktop"
+        v-else-if="isDesktop"
         :active-section="activeSection"
         :feedback="feedback"
         :companies="companies"
@@ -1746,15 +1755,6 @@ export default {
 
         </div>
       </ModalBase>
-
-      <!-- MODAL DE ORGANIGRAMA POR EMPRESA -->
-      <ModalOrgChart
-        v-if="orgChartCompany"
-        :company="orgChartCompany"
-        @close="closeOrgChart"
-        @updated="handleOrgChartUpdated"
-        @toast="(msg, type) => $emit('toast', msg, type)"
-      />
 
     </div>
   `
