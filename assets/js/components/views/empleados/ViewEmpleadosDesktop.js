@@ -35,10 +35,10 @@ export default {
     'open-edit'
   ],
   template: `
-    <div class="w-full flex-1 flex flex-col space-y-5 animate-in fade-in duration-150">
+    <div class="w-full flex-1 min-h-0 flex flex-col space-y-5 animate-in fade-in duration-150">
 
       <!-- FILTERS & INFO -->
-      <div class="bg-white rounded-3xl p-4 border border-charcoal-200 shadow-sm flex flex-col gap-3">
+      <div class="bg-white rounded-3xl p-4 border border-charcoal-200 shadow-sm flex flex-col gap-3 shrink-0">
         <div class="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
           <div class="relative flex-1 max-w-md">
             <i class="ph ph-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-charcoal-400"></i>
@@ -122,7 +122,7 @@ export default {
       </div>
 
       <!-- EMPLOYEES TABLE / EMPTY STATE -->
-      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm overflow-hidden flex-1 flex flex-col">
+      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm overflow-hidden flex-1 flex flex-col min-h-[220px]">
         <div v-if="!filteredEmployees.length" class="flex-1 flex flex-col items-center justify-center p-10 text-center min-h-[280px]">
           <i class="ph ph-users-three text-5xl text-charcoal-300 mb-3"></i>
           <p class="text-sm font-bold text-charcoal-800">
@@ -133,10 +133,10 @@ export default {
           </p>
         </div>
 
-        <div v-else class="overflow-x-auto">
+        <div v-else class="flex-1 overflow-auto min-h-0">
           <table class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+            <thead class="sticky top-0 z-10 bg-charcoal-50/95 backdrop-blur-sm border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 select-none">
+              <tr>
                 <th @click="$emit('toggle-sort', 'codigo_empleado')" class="py-3.5 px-6 cursor-pointer hover:text-charcoal-700 transition-colors">
                   <span class="inline-flex items-center gap-1">ID Reloj <i :class="['ph text-xs', sortIconClass('codigo_empleado')]"></i></span>
                 </th>

@@ -46,10 +46,10 @@ export default {
     'open-incidencias'
   ],
   template: `
-    <div class="w-full space-y-6 animate-in fade-in duration-150 pb-12">
+    <div class="w-full flex-1 min-h-0 flex flex-col space-y-6 animate-in fade-in duration-150">
 
       <!-- SELECTOR DE TIPOS DE REPORTE (TABS EJECUTIVAS) -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 shrink-0">
         <button
           v-for="rt in reportTypes"
           :key="rt.id"
@@ -70,7 +70,7 @@ export default {
       </div>
 
       <!-- BARRA DE FILTROS AVANZADOS -->
-      <div class="bg-white rounded-3xl border border-charcoal-200 p-5 shadow-sm space-y-4">
+      <div class="bg-white rounded-3xl border border-charcoal-200 p-5 shadow-sm space-y-4 shrink-0">
         
         <!-- Fila Superior: Presets de Fecha y Acciones -->
         <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 border-b border-charcoal-100 pb-3">
@@ -207,10 +207,10 @@ export default {
       </div>
 
       <!-- TABLA PRINCIPAL DE DATOS DEL REPORTE -->
-      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm flex flex-col">
+      <div class="bg-white rounded-3xl border border-charcoal-200 shadow-sm flex-1 flex flex-col min-h-[220px]">
         
         <!-- Barra de título y buscador dentro de la tabla -->
-        <div class="p-4 sm:p-5 border-b border-charcoal-100 rounded-t-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-charcoal-50/50">
+        <div class="p-4 sm:p-5 border-b border-charcoal-100 rounded-t-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-charcoal-50/50 shrink-0">
           <div class="flex items-center gap-3 min-w-0">
             <span class="w-5 flex items-center justify-center shrink-0">
               <i :class="['ph', reportTypes.find(r => r.id === activeReportType)?.icon || 'ph-chart-bar', 'text-lg text-charcoal-400']"></i>
@@ -257,12 +257,12 @@ export default {
         </div>
 
         <!-- TABLA DINÁMICA SEGÚN REPORTE -->
-        <div class="overflow-x-auto rounded-b-3xl">
+        <div class="flex-1 overflow-auto min-h-0 rounded-b-3xl">
           
           <!-- REPORTE 1: EMPLEADOS / PRE-NÓMINA -->
           <table v-if="activeReportType === 'empleados'" class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+            <thead class="sticky top-0 z-10 bg-charcoal-50/95 backdrop-blur-sm border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 select-none">
+              <tr>
                 <th @click="$emit('toggle-sort', 'codigo_empleado')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
                   <span class="inline-flex items-center gap-1">ID <i :class="['ph text-xs', sortIconClass('codigo_empleado')]"></i></span>
                 </th>
@@ -364,8 +364,8 @@ export default {
 
           <!-- REPORTE 2: BITÁCORA DETALLADA -->
           <table v-else-if="activeReportType === 'bitacora'" class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+            <thead class="sticky top-0 z-10 bg-charcoal-50/95 backdrop-blur-sm border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 select-none">
+              <tr>
                 <th @click="$emit('toggle-sort', 'id')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
                   <span class="inline-flex items-center gap-1">ID <i :class="['ph text-xs', sortIconClass('id')]"></i></span>
                 </th>
@@ -429,8 +429,8 @@ export default {
 
           <!-- REPORTE 3: RELOJES CHECADORES -->
           <table v-else-if="activeReportType === 'relojes'" class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+            <thead class="sticky top-0 z-10 bg-charcoal-50/95 backdrop-blur-sm border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 select-none">
+              <tr>
                 <th @click="$emit('toggle-sort', 'nombre')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
                   <span class="inline-flex items-center gap-1">Reloj / Terminal <i :class="['ph text-xs', sortIconClass('nombre')]"></i></span>
                 </th>
@@ -494,8 +494,8 @@ export default {
 
           <!-- REPORTE 4: ÁREAS Y TURNOS -->
           <table v-else-if="activeReportType === 'areas'" class="w-full text-left border-collapse">
-            <thead>
-              <tr class="border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 bg-charcoal-50 select-none">
+            <thead class="sticky top-0 z-10 bg-charcoal-50/95 backdrop-blur-sm border-b border-charcoal-200 text-[10px] font-bold uppercase tracking-wider text-charcoal-400 select-none">
+              <tr>
                 <th @click="$emit('toggle-sort', 'codigo')" class="py-3 px-5 cursor-pointer hover:text-charcoal-700 transition-colors">
                   <span class="inline-flex items-center gap-1">Código <i :class="['ph text-xs', sortIconClass('codigo')]"></i></span>
                 </th>
