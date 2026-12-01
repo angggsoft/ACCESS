@@ -117,82 +117,55 @@ const OrgChartNode = {
   template: `
     <li v-if="mode === 'tree'">
       <div
-        class="w-[264px] bg-white rounded-2xl border transition-all text-left flex flex-col overflow-hidden"
+        class="w-[228px] bg-white rounded-2xl border p-3.5 transition-all text-left flex flex-col"
         :class="isDirectMatch
           ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
           : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
 
-        <!-- Cabecera del Área -->
-        <div class="px-3.5 py-2.5 border-b border-charcoal-100 flex items-start justify-between gap-2 bg-white">
-          <div class="min-w-0">
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <h4 class="text-xs font-bold text-charcoal-900 truncate max-w-[170px]" :title="node.nombre">{{ node.nombre }}</h4>
-              <span v-if="showBranchBadge && node.sucursal_nombre" class="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-charcoal-100 text-charcoal-700 truncate max-w-[110px]">
-                {{ node.sucursal_nombre }}
-              </span>
-            </div>
-            <div class="flex items-center gap-2 mt-0.5 text-[10px] mono-code text-charcoal-400">
-              <span>{{ node.codigo || 'AREA' }}</span>
-              <span>·</span>
-              <span class="text-charcoal-600 font-semibold">{{ node.total_equipo_rama }} en rama</span>
-            </div>
-          </div>
-
+        <!-- Fila superior: Área + acción de jerarquía -->
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400 truncate" :title="node.nombre">
+            {{ node.nombre }}
+          </span>
           <button
             type="button"
             @click.stop="$emit('edit-hierarchy', node)"
-            title="Configurar jefe y dependencia del área"
+            title="Configurar jefe y dependencia"
             aria-label="Configurar jerarquía del área"
-            class="w-7 h-7 rounded-full flex items-center justify-center text-charcoal-500 hover:text-charcoal-900 hover:bg-charcoal-100 transition-colors cursor-pointer shrink-0">
-            <i class="ph ph-sliders-horizontal text-sm"></i>
+            class="w-6 h-6 -mr-1 rounded-full flex items-center justify-center text-charcoal-400 hover:text-charcoal-900 hover:bg-charcoal-100 transition-colors cursor-pointer shrink-0">
+            <i class="ph ph-sliders-horizontal text-xs"></i>
           </button>
         </div>
 
-        <!-- Bloque Jefe de Área -->
-        <div class="p-3">
-          <div
-            v-if="node.jefe"
-            class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200/80">
-            <div class="flex items-center justify-between gap-1">
-              <span class="text-[9px] font-bold uppercase tracking-wider text-charcoal-500">Jefe de Área</span>
-              <span class="text-[9px] mono-code text-charcoal-400">{{ node.jefe.codigo_empleado }}</span>
-            </div>
-            <p class="text-xs font-bold text-charcoal-900 truncate mt-0.5" :title="node.jefe.nombre">{{ node.jefe.nombre }}</p>
-            <p class="text-[11px] text-charcoal-600 truncate" :title="node.jefe.puesto">{{ node.jefe.puesto }}</p>
-          </div>
-
-          <div
-            v-else
-            class="p-2.5 rounded-xl bg-amber-50/70 border border-dashed border-amber-300 flex items-center justify-between gap-2">
-            <div class="min-w-0">
-              <span class="text-[9px] font-bold uppercase tracking-wider text-amber-700 block">Sin jefe asignado</span>
-              <span v-if="node.responsable && node.responsable !== 'Por asignar'" class="text-[11px] text-amber-900/80 truncate block">
-                Ref: {{ node.responsable }}
-              </span>
-            </div>
-            <button
-              type="button"
-              @click.stop="$emit('edit-hierarchy', node)"
-              class="px-2.5 py-1 rounded-full bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-[10px] font-bold cursor-pointer shrink-0">
-              Asignar
-            </button>
-          </div>
+        <!-- Bloque principal: Jefe de Área -->
+        <div v-if="node.jefe" class="mt-1">
+          <p class="text-[13px] font-bold text-charcoal-900 truncate leading-snug" :title="node.jefe.nombre">{{ node.jefe.nombre }}</p>
+          <p class="text-[11px] text-charcoal-500 truncate mt-0.5" :title="node.jefe.puesto">{{ node.jefe.puesto }}</p>
         </div>
 
-        <!-- Barra inferior de acciones de despliegue en el árbol -->
+        <div v-else class="mt-1.5 flex items-center justify-between gap-2">
+          <span class="text-xs font-medium text-charcoal-400 truncate">Sin jefe asignado</span>
+          <button
+            type="button"
+            @click.stop="$emit('edit-hierarchy', node)"
+            class="text-[11px] font-bold text-charcoal-900 hover:underline cursor-pointer shrink-0">
+            Asignar
+          </button>
+        </div>
+
+        <!-- Controles de despliegue (solo si tiene equipo o sub-áreas) -->
         <div
           v-if="(node.miembros || []).length > 0 || (node.children || []).length > 0"
-          class="px-3 pb-3 flex items-center gap-1.5">
+          class="mt-3 pt-2.5 border-t border-charcoal-100 flex items-center gap-1.5">
           <button
             v-if="(node.miembros || []).length > 0"
             type="button"
             @click.stop="membersOpen = !membersOpen"
-            class="flex-1 py-1.5 px-2.5 rounded-xl text-[10px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors border"
+            class="flex-1 py-1 px-2 rounded-lg text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
             :class="membersOpen
-              ? 'bg-[#18181B] text-white border-[#18181B]'
-              : 'bg-charcoal-50 hover:bg-charcoal-100 text-charcoal-800 border-charcoal-200/80'">
-            <i class="ph ph-users text-xs"></i>
-            <span>{{ membersOpen ? 'Ocultar' : 'Ver' }} equipo ({{ filteredMembers.length }})</span>
+              ? 'bg-[#18181B] text-white'
+              : 'bg-charcoal-100/80 hover:bg-charcoal-200/80 text-charcoal-800'">
+            <span>Equipo ({{ filteredMembers.length }})</span>
             <i class="ph text-[10px]" :class="membersOpen ? 'ph-caret-up' : 'ph-caret-down'"></i>
           </button>
 
@@ -200,20 +173,14 @@ const OrgChartNode = {
             v-if="(node.children || []).length > 0"
             type="button"
             @click.stop="childrenOpen = !childrenOpen"
-            class="py-1.5 px-2.5 rounded-xl text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors border"
+            class="py-1 px-2 rounded-lg text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
             :class="childrenOpen
-              ? 'bg-charcoal-100 text-charcoal-900 border-charcoal-300'
-              : 'bg-white hover:bg-charcoal-50 text-charcoal-600 border-charcoal-200'"
+              ? 'bg-charcoal-100 text-charcoal-800 hover:bg-charcoal-200/80'
+              : 'bg-offwhite hover:bg-charcoal-100 text-charcoal-500'"
             :title="childrenOpen ? 'Ocultar sub-áreas' : 'Mostrar sub-áreas'">
-            <i class="ph text-xs" :class="childrenOpen ? 'ph-minus-circle' : 'ph-plus-circle'"></i>
             <span>Sub-áreas ({{ node.children.length }})</span>
+            <i class="ph text-[10px]" :class="childrenOpen ? 'ph-caret-up' : 'ph-caret-down'"></i>
           </button>
-        </div>
-
-        <div
-          v-else
-          class="px-3 pb-2.5 text-[10px] text-charcoal-400 text-center">
-          Sin colaboradores adicionales
         </div>
       </div>
 
@@ -226,13 +193,7 @@ const OrgChartNode = {
               :class="isMemberHighlighted(m)
                 ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
                 : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
-              <div class="flex items-center justify-between gap-1.5">
-                <span class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</span>
-                <span
-                  class="w-1.5 h-1.5 rounded-full shrink-0"
-                  :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"
-                  :title="m.estado"></span>
-              </div>
+              <p class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</p>
               <p class="text-[11px] text-charcoal-600 truncate mt-0.5" :title="m.puesto">{{ m.puesto }}</p>
               <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ m.codigo_empleado }}</span>
             </div>
@@ -258,68 +219,48 @@ const OrgChartNode = {
     <!-- MODO LISTA JERÁRQUICA (Móvil y vista alternativa) -->
     <div v-else class="space-y-2.5">
       <div
-        class="bg-white rounded-2xl border transition-all overflow-hidden"
+        class="bg-white rounded-2xl border p-4 transition-all"
         :class="isDirectMatch ? 'border-charcoal-900 ring-1 ring-charcoal-900/15 shadow-sm' : 'border-charcoal-200 shadow-2xs'">
 
-        <div class="px-4 py-3 border-b border-charcoal-100 flex items-center justify-between gap-2">
+        <div class="flex items-start justify-between gap-2">
           <div class="min-w-0">
-            <div class="flex items-center gap-2 flex-wrap">
-              <h4 class="text-xs sm:text-sm font-bold text-charcoal-900">{{ node.nombre }}</h4>
-              <span v-if="showBranchBadge && node.sucursal_nombre" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-charcoal-100 text-charcoal-700">
-                {{ node.sucursal_nombre }}
-              </span>
+            <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400 block truncate">{{ node.nombre }}</span>
+            <template v-if="node.jefe">
+              <p class="text-sm font-bold text-charcoal-900 truncate mt-0.5">{{ node.jefe.nombre }}</p>
+              <p class="text-[11px] text-charcoal-500 truncate">{{ node.jefe.puesto }}</p>
+            </template>
+            <div v-else class="mt-1 flex items-center gap-2">
+              <span class="text-xs font-medium text-charcoal-400">Sin jefe asignado</span>
+              <button
+                type="button"
+                @click="$emit('edit-hierarchy', node)"
+                class="text-xs font-bold text-charcoal-900 hover:underline cursor-pointer">
+                Asignar
+              </button>
             </div>
-            <p class="text-[10px] mono-code text-charcoal-400 mt-0.5">
-              {{ node.codigo || 'AREA' }} · {{ node.total_equipo_rama }} persona(s) en rama
-            </p>
           </div>
+
           <button
             type="button"
             @click="$emit('edit-hierarchy', node)"
-            class="min-h-[36px] px-3 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
-            <i class="ph ph-sliders-horizontal text-xs"></i>
-            <span>Jerarquía</span>
+            title="Configurar jerarquía"
+            aria-label="Configurar jerarquía del área"
+            class="w-8 h-8 rounded-full flex items-center justify-center text-charcoal-400 hover:text-charcoal-900 hover:bg-charcoal-100 cursor-pointer shrink-0">
+            <i class="ph ph-sliders-horizontal text-sm"></i>
           </button>
         </div>
 
-        <div class="p-3.5 space-y-2.5">
-          <div v-if="node.jefe" class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200/80">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-[9px] font-bold uppercase tracking-wider text-charcoal-500">Jefe de Área</span>
-              <span class="text-[10px] mono-code text-charcoal-400">{{ node.jefe.codigo_empleado }}</span>
-            </div>
-            <p class="text-xs font-bold text-charcoal-900 truncate mt-0.5">{{ node.jefe.nombre }}</p>
-            <p class="text-[11px] text-charcoal-600 truncate">{{ node.jefe.puesto }}</p>
-          </div>
-
-          <div v-else class="p-2.5 rounded-xl bg-amber-50/70 border border-dashed border-amber-300 flex items-center justify-between gap-2">
-            <div class="min-w-0">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-amber-700 block">Sin jefe asignado</span>
-              <span v-if="node.responsable && node.responsable !== 'Por asignar'" class="text-[11px] text-amber-900/80 truncate block">
-                Ref: {{ node.responsable }}
-              </span>
-            </div>
-            <button
-              type="button"
-              @click="$emit('edit-hierarchy', node)"
-              class="min-h-[34px] px-3 rounded-full bg-white border border-amber-300 text-amber-900 text-[11px] font-bold cursor-pointer shrink-0">
-              Asignar jefe
-            </button>
-          </div>
-
-          <div v-if="(node.miembros || []).length > 0" class="pt-1">
-            <button
-              type="button"
-              @click="membersOpen = !membersOpen"
-              class="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border transition-colors"
-              :class="membersOpen
-                ? 'bg-[#18181B] text-white border-[#18181B]'
-                : 'bg-charcoal-50 hover:bg-charcoal-100 text-charcoal-800 border-charcoal-200'">
-              <i class="ph ph-users text-sm"></i>
-              <span>{{ membersOpen ? 'Ocultar' : 'Ver' }} equipo ({{ filteredMembers.length }})</span>
-              <i class="ph text-xs" :class="membersOpen ? 'ph-caret-up' : 'ph-caret-down'"></i>
-            </button>
-          </div>
+        <div v-if="(node.miembros || []).length > 0" class="mt-3 pt-2.5 border-t border-charcoal-100">
+          <button
+            type="button"
+            @click="membersOpen = !membersOpen"
+            class="py-1.5 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            :class="membersOpen
+              ? 'bg-[#18181B] text-white'
+              : 'bg-charcoal-100/80 hover:bg-charcoal-200/80 text-charcoal-800'">
+            <span>Equipo ({{ filteredMembers.length }})</span>
+            <i class="ph text-xs" :class="membersOpen ? 'ph-caret-up' : 'ph-caret-down'"></i>
+          </button>
         </div>
       </div>
 
@@ -332,10 +273,7 @@ const OrgChartNode = {
           :key="'ml-' + node.id + '-' + m.id"
           class="p-2.5 rounded-2xl bg-white border"
           :class="isMemberHighlighted(m) ? 'border-charcoal-900 ring-1 ring-charcoal-900/15' : 'border-charcoal-200'">
-          <div class="flex items-center justify-between gap-1.5">
-            <span class="text-xs font-bold text-charcoal-900 truncate">{{ m.nombre }}</span>
-            <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"></span>
-          </div>
+          <p class="text-xs font-bold text-charcoal-900 truncate">{{ m.nombre }}</p>
           <div class="flex items-center justify-between gap-1 text-[10px] text-charcoal-500 mt-0.5">
             <span class="truncate">{{ m.puesto }}</span>
             <span class="mono-code text-charcoal-400 shrink-0">{{ m.codigo_empleado }}</span>
