@@ -52,11 +52,23 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
   const toBox = (el) => {
     const r = rawRects.get(el);
     if (!r) return null;
+    const w = r.width / scale;
+    let h = r.height / scale;
+    if (el.dataset && el.dataset.orgCard === 'area') {
+      const hasBoss = el.dataset.orgHasBoss === '1';
+      const hasRole = Boolean(el.dataset.orgRole);
+      const hasCode = Boolean(el.dataset.orgCode);
+      let compactH = 58;
+      if (hasBoss) {
+        compactH = 56 + (hasRole ? 16 : 0) + (hasCode ? 15 : 0);
+      }
+      h = Math.min(h, compactH);
+    }
     return {
       x: (r.left - minX) / scale + pad,
       y: (r.top - minY) / scale + pad,
-      w: r.width / scale,
-      h: r.height / scale
+      w,
+      h
     };
   };
 
@@ -171,7 +183,6 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
     if (!b) continue;
     const type = el.dataset.orgCard;
     const clipId = `org-clip-${++clipIdx}`;
-    const cardClipId = `org-card-clip-${clipIdx}`;
     defsSvg.push(
       `<clipPath id="${clipId}"><rect x="${(b.x + 12).toFixed(1)}" y="${b.y.toFixed(1)}" width="${Math.max(10, b.w - 24).toFixed(1)}" height="${b.h.toFixed(1)}" /></clipPath>`
     );
@@ -183,12 +194,11 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
       cardsSvg.push(`
         <g filter="url(#dark-shadow)">
           <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="16" fill="#18181B" />
-          <circle cx="${(b.x + 28).toFixed(1)}" cy="${midYCard.toFixed(1)}" r="14" fill="#FFFFFF" fill-opacity="0.14" />
-          <rect x="${(b.x + 22.5).toFixed(1)}" y="${(midYCard - 6).toFixed(1)}" width="11" height="12" rx="1.8" fill="none" stroke="#FFFFFF" stroke-width="1.4" />
-          <path d="M ${(b.x + 26).toFixed(1)} ${(midYCard - 2).toFixed(1)} h 4 M ${(b.x + 26).toFixed(1)} ${(midYCard + 1.5).toFixed(1)} h 4" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round" />
+          <rect x="${(b.x + 18).toFixed(1)}" y="${(midYCard - 6.5).toFixed(1)}" width="12" height="13" rx="2" fill="none" stroke="#FFFFFF" stroke-width="1.5" />
+          <path d="M ${(b.x + 21.5).toFixed(1)} ${(midYCard - 2).toFixed(1)} h 5 M ${(b.x + 21.5).toFixed(1)} ${(midYCard + 1.8).toFixed(1)} h 5" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round" />
           <g clip-path="url(#${clipId})">
-            <text x="${(b.x + 50).toFixed(1)}" y="${(midYCard - 2).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">${title}</text>
-            <text x="${(b.x + 50).toFixed(1)}" y="${(midYCard + 13).toFixed(1)}" font-family="'JetBrains Mono', monospace" font-size="10" fill="#D4D4D8">${subtitle}</text>
+            <text x="${(b.x + 40).toFixed(1)}" y="${(midYCard - 2).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">${title}</text>
+            <text x="${(b.x + 40).toFixed(1)}" y="${(midYCard + 13).toFixed(1)}" font-family="'JetBrains Mono', monospace" font-size="10" fill="#D4D4D8">${subtitle}</text>
           </g>
         </g>
       `);
@@ -199,28 +209,22 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
       const code = escapeXml(el.dataset.orgCode || '');
       const hasBoss = el.dataset.orgHasBoss === '1';
 
-      defsSvg.push(
-        `<clipPath id="${cardClipId}"><rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="16" /></clipPath>`
-      );
-
-      // Centrar verticalmente los renglones dentro de la tarjeta para evitar huecos vacíos
       const lines = [
-        { text: areaTitle, dy: 0, size: 9, weight: 700, fill: '#71717A', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", spacing: '0.8' },
-        { text: person, dy: 17, size: 13, weight: 700, fill: hasBoss ? '#18181B' : '#71717A', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", spacing: '0' }
+        { text: areaTitle, dy: 0, size: 9, weight: 700, fill: '#71717A', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", spacing: '0.7' },
+        { text: person, dy: 16, size: 13, weight: 700, fill: hasBoss ? '#18181B' : '#71717A', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", spacing: '0' }
       ];
       if (role) {
-        lines.push({ text: role, dy: 33, size: 11, weight: 400, fill: '#52525B', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", spacing: '0' });
+        lines.push({ text: role, dy: 32, size: 11, weight: 400, fill: '#52525B', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", spacing: '0' });
       }
       if (code) {
-        lines.push({ text: code, dy: role ? 48 : 33, size: 9.5, weight: 500, fill: '#71717A', family: "'JetBrains Mono', monospace", spacing: '0' });
+        lines.push({ text: code, dy: role ? 47 : 32, size: 9.5, weight: 500, fill: '#71717A', family: "'JetBrains Mono', monospace", spacing: '0' });
       }
-      const blockH = lines[lines.length - 1].dy + 6;
-      const startY = b.y + Math.max(22, (b.h - blockH) / 2 + 10);
+      const blockH = lines[lines.length - 1].dy + 2;
+      const startY = b.y + (b.h - blockH) / 2 + 5;
 
       cardsSvg.push(`
         <g filter="url(#card-shadow)">
           <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="16" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.15" />
-          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="3.5" fill="#18181B" clip-path="url(#${cardClipId})" />
           <g clip-path="url(#${clipId})">
             ${lines.map(ln => `<text x="${(b.x + 14).toFixed(1)}" y="${(startY + ln.dy).toFixed(1)}" font-family="${ln.family}" font-size="${ln.size}" font-weight="${ln.weight}" letter-spacing="${ln.spacing}" fill="${ln.fill}">${ln.text}</text>`).join('\n            ')}
           </g>
@@ -237,10 +241,10 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
         lines.push({ text: role, dy: 15, size: 10.5, weight: 400, fill: '#52525B', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" });
       }
       if (code) {
-        lines.push({ text: code, dy: role ? 30 : 16, size: 9.5, weight: 500, fill: '#71717A', family: "'JetBrains Mono', monospace" });
+        lines.push({ text: code, dy: role ? 30 : 15, size: 9.5, weight: 500, fill: '#71717A', family: "'JetBrains Mono', monospace" });
       }
-      const blockH = lines[lines.length - 1].dy + 4;
-      const startY = b.y + Math.max(20, (b.h - blockH) / 2 + 8);
+      const blockH = lines[lines.length - 1].dy + 2;
+      const startY = b.y + (b.h - blockH) / 2 + 5;
 
       cardsSvg.push(`
         <g filter="url(#card-shadow)">
@@ -1395,10 +1399,8 @@ export default {
                     data-org-card="company"
                     :data-org-title="orgData?.company?.nombre || ''"
                     :data-org-subtitle="selectedBranchId > 0 ? (sucursales.find(s => s.id === selectedBranchId)?.nombre || 'Sucursal') : (stats.total_sucursales + ' sucursal(es)')"
-                    class="px-5 py-3 rounded-2xl bg-[#18181B] text-white shadow-sm flex items-center gap-3">
-                    <div class="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0">
-                      <i class="ph ph-buildings text-base text-white"></i>
-                    </div>
+                    class="px-4 py-3 rounded-2xl bg-[#18181B] text-white shadow-sm flex items-center gap-2.5">
+                    <i class="ph ph-buildings text-lg text-white shrink-0"></i>
                     <div class="text-left">
                       <div class="text-xs font-bold tracking-tight">{{ orgData?.company?.nombre }}</div>
                       <div class="text-[10px] mono-code text-white/70">
