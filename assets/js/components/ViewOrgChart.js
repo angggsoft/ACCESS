@@ -28,8 +28,8 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
   const cards = Array.from(rootEl.querySelectorAll('[data-org-card]'));
   if (!cards.length) return null;
 
-  const groups = Array.from(rootEl.querySelectorAll('[data-org-members-group]'));
-  const allMeasureEls = [...cards, ...groups];
+  const colStacks = Array.from(rootEl.querySelectorAll('[data-org-col-stack]'));
+  const allMeasureEls = [...cards, ...colStacks];
   const rawRects = new Map();
   let minX = Infinity;
   let minY = Infinity;
@@ -80,7 +80,7 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
     const childLis = Array.from(childUl.querySelectorAll(':scope > li'));
     const childBoxes = [];
     for (const cli of childLis) {
-      const anchor = cli.querySelector(':scope > [data-org-card], :scope > [data-org-members-group]');
+      const anchor = cli.querySelector(':scope > [data-org-card], :scope > [data-org-col-stack]');
       const box = anchor ? toBox(anchor) : null;
       if (box) childBoxes.push(box);
     }
@@ -114,14 +114,31 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
     }
   }
 
-  const groupRectsSvg = [];
-  for (const g of groups) {
-    const b = toBox(g);
-    if (!b) continue;
-    groupRectsSvg.push(
-      `<rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="18" fill="#FFFFFF" fill-opacity="0.65" stroke="#E4E4E7" stroke-width="1.2" />`
+  // Conectores de bus lateral izquierdo para cada columna vertical de colaboradores
+  for (const stackEl of colStacks) {
+    const sb = toBox(stackEl);
+    if (!sb) continue;
+    const memberEls = Array.from(stackEl.querySelectorAll('[data-org-card="member"]'));
+    const memberBoxes = memberEls.map(toBox).filter(Boolean);
+    if (!memberBoxes.length) continue;
+
+    const topCenterX = sb.x + sb.w / 2;
+    const railX = sb.x;
+    const topY = sb.y;
+    const lastCenterY = memberBoxes[memberBoxes.length - 1].y + memberBoxes[memberBoxes.length - 1].h / 2;
+
+    // Codo desde el centro superior del stack hacia el riel izquierdo y bajada vertical
+    connectorPaths.push(
+      `M ${topCenterX.toFixed(1)} ${topY.toFixed(1)} L ${railX.toFixed(1)} ${topY.toFixed(1)} L ${railX.toFixed(1)} ${lastCenterY.toFixed(1)}`
     );
+    // Ramita horizontal hacia cada tarjeta de colaborador
+    for (const mb of memberBoxes) {
+      const cy = mb.y + mb.h / 2;
+      connectorPaths.push(`M ${railX.toFixed(1)} ${cy.toFixed(1)} L ${mb.x.toFixed(1)} ${cy.toFixed(1)}`);
+    }
   }
+
+  const groupRectsSvg = [];
 
   const defsSvg = [];
   const cardsSvg = [];
@@ -281,10 +298,18 @@ const OrgChartNode = {
       return 3;
     });
 
-    const memberGridClass = computed(() => {
-      if (effectiveMemberCols.value === 1) return 'grid-cols-1';
-      if (effectiveMemberCols.value === 2) return 'grid-cols-2';
-      return 'grid-cols-3';
+    const memberColumns = computed(() => {
+      const cols = effectiveMemberCols.value;
+      const list = filteredMembers.value;
+      if (cols <= 0 || !list.length) return [];
+      const actualCols = Math.min(cols, list.length);
+      const perCol = Math.ceil(list.length / actualCols);
+      const result = [];
+      for (let i = 0; i < actualCols; i++) {
+        const chunk = list.slice(i * perCol, (i + 1) * perCol);
+        if (chunk.length) result.push(chunk);
+      }
+      return result;
     });
 
     const hasTreeBranch = computed(() => {
@@ -323,7 +348,7 @@ const OrgChartNode = {
       isDirectMatch,
       filteredMembers,
       effectiveMemberCols,
-      memberGridClass,
+      memberColumns,
       hasTreeBranch,
       isMemberHighlighted,
       getInitials
@@ -428,29 +453,34 @@ const OrgChartNode = {
             </li>
           </template>
 
-          <!-- Modo Columnas (1, 2 o 3 listas verticales con las mismas tarjetas) -->
-          <li v-else>
-            <div
-              data-org-members-group="1"
-              class="p-2.5 rounded-2xl bg-white/65 border border-charcoal-200/80 grid gap-2"
-              :class="memberGridClass">
-              <div
-                v-for="m in filteredMembers"
-                :key="'tree-mc-' + node.id + '-' + m.id"
-                data-org-card="member"
-                :data-org-person="m.nombre"
-                :data-org-role="m.puesto"
-                :data-org-code="'ID ' + m.codigo_empleado"
-                class="w-[180px] bg-white rounded-2xl border p-3 transition-all text-left"
-                :class="isMemberHighlighted(m)
-                  ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
-                  : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
-                <p class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</p>
-                <p class="text-[11px] text-charcoal-600 truncate mt-0.5" :title="m.puesto">{{ m.puesto }}</p>
-                <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ m.codigo_empleado }}</span>
+          <!-- Modo Columnas de Árbol (1, 2 o 3 columnas conectadas como ramas del árbol) -->
+          <template v-else>
+            <li
+              v-for="(col, colIdx) in memberColumns"
+              :key="'tree-col-' + node.id + '-' + colIdx"
+              class="org-col-li">
+              <div data-org-col-stack="1" class="org-col-stack">
+                <div
+                  v-for="m in col"
+                  :key="'tree-mc-' + node.id + '-' + m.id"
+                  class="org-col-item">
+                  <div
+                    data-org-card="member"
+                    :data-org-person="m.nombre"
+                    :data-org-role="m.puesto"
+                    :data-org-code="'ID ' + m.codigo_empleado"
+                    class="w-[184px] bg-white rounded-2xl border p-3 transition-all text-left"
+                    :class="isMemberHighlighted(m)
+                      ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
+                      : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
+                    <p class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</p>
+                    <p class="text-[11px] text-charcoal-600 truncate mt-0.5" :title="m.puesto">{{ m.puesto }}</p>
+                    <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ m.codigo_empleado }}</span>
+                  </div>
+                </div>
               </div>
-            </div>
-          </li>
+            </li>
+          </template>
         </template>
 
         <template v-if="childrenOpen && (node.children || []).length > 0">

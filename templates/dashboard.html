@@ -627,6 +627,59 @@
       transform: translateX(-0.75px);
       pointer-events: none;
     }
+    /* Columna vertical estilo árbol (bus lateral izquierdo con ramitas a cada tarjeta) */
+    .org-col-li {
+      padding: 24px 16px 0 16px !important;
+    }
+    .org-col-li:only-child {
+      padding-top: 0 !important;
+    }
+    .org-col-stack {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding-top: 14px;
+      padding-left: 18px;
+    }
+    /* Codo superior que une el centro superior del <li> con el riel izquierdo */
+    .org-col-stack::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 50%;
+      height: 14px;
+      border-top: 1.5px solid #D4D4D8;
+      border-left: 1.5px solid #D4D4D8;
+      border-top-left-radius: 10px;
+      pointer-events: none;
+    }
+    .org-col-item {
+      position: relative;
+    }
+    /* Riel vertical por cada ítem y ramita horizontal hacia la tarjeta */
+    .org-col-item::before {
+      content: '';
+      position: absolute;
+      left: -18px;
+      top: -14px;
+      bottom: 50%;
+      width: 18px;
+      border-left: 1.5px solid #D4D4D8;
+      border-bottom: 1.5px solid #D4D4D8;
+      border-bottom-left-radius: 8px;
+      pointer-events: none;
+    }
+    .org-col-item:not(:last-child)::after {
+      content: '';
+      position: absolute;
+      left: -18px;
+      top: 50%;
+      bottom: 0;
+      border-left: 1.5px solid #D4D4D8;
+      pointer-events: none;
+    }
   </style>
 
   <!-- ES Module Import Map for Vue 3 Production Build -->
@@ -644,7 +697,7 @@
   <div id="app" v-cloak class="h-full w-full"></div>
 
   <!-- Main Vue 3 Application Script -->
-  <script type="module" src="/assets/js/app.js?v=20261201_org_chart_v6"></script>
+  <script type="module" src="/assets/js/app.js?v=20261201_org_chart_v7"></script>
 
 </body>
 </html>
