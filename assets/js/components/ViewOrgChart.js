@@ -105,16 +105,29 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
       const centers = childBoxes.map(b => b.x + b.w / 2);
       const firstX = Math.min(...centers);
       const lastX = Math.max(...centers);
+      const rCorner = Math.min(8, Math.max(2, (minChildTop - py) / 4));
       connectorPaths.push(`M ${px.toFixed(1)} ${py.toFixed(1)} L ${px.toFixed(1)} ${midY.toFixed(1)}`);
-      connectorPaths.push(`M ${firstX.toFixed(1)} ${midY.toFixed(1)} L ${lastX.toFixed(1)} ${midY.toFixed(1)}`);
+      connectorPaths.push(
+        `M ${(firstX + rCorner).toFixed(1)} ${midY.toFixed(1)} L ${(lastX - rCorner).toFixed(1)} ${midY.toFixed(1)}`
+      );
       for (const cb of childBoxes) {
         const cx = cb.x + cb.w / 2;
-        connectorPaths.push(`M ${cx.toFixed(1)} ${midY.toFixed(1)} L ${cx.toFixed(1)} ${cb.y.toFixed(1)}`);
+        if (Math.abs(cx - firstX) < 1) {
+          connectorPaths.push(
+            `M ${(cx + rCorner).toFixed(1)} ${midY.toFixed(1)} Q ${cx.toFixed(1)} ${midY.toFixed(1)} ${cx.toFixed(1)} ${(midY + rCorner).toFixed(1)} L ${cx.toFixed(1)} ${cb.y.toFixed(1)}`
+          );
+        } else if (Math.abs(cx - lastX) < 1) {
+          connectorPaths.push(
+            `M ${(cx - rCorner).toFixed(1)} ${midY.toFixed(1)} Q ${cx.toFixed(1)} ${midY.toFixed(1)} ${cx.toFixed(1)} ${(midY + rCorner).toFixed(1)} L ${cx.toFixed(1)} ${cb.y.toFixed(1)}`
+          );
+        } else {
+          connectorPaths.push(`M ${cx.toFixed(1)} ${midY.toFixed(1)} L ${cx.toFixed(1)} ${cb.y.toFixed(1)}`);
+        }
       }
     }
   }
 
-  // Conectores de bus lateral izquierdo para cada columna vertical de colaboradores
+  // Conectores de bus lateral izquierdo con codos redondeados para cada columna vertical
   for (const stackEl of colStacks) {
     const sb = toBox(stackEl);
     if (!sb) continue;
@@ -126,21 +139,30 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
     const railX = sb.x;
     const topY = sb.y;
     const lastCenterY = memberBoxes[memberBoxes.length - 1].y + memberBoxes[memberBoxes.length - 1].h / 2;
+    const rc = 8;
 
-    // Codo desde el centro superior del stack hacia el riel izquierdo y bajada vertical
+    // Codo superior desde el centro hacia el riel izquierdo y bajada hasta el último ítem
     connectorPaths.push(
-      `M ${topCenterX.toFixed(1)} ${topY.toFixed(1)} L ${railX.toFixed(1)} ${topY.toFixed(1)} L ${railX.toFixed(1)} ${lastCenterY.toFixed(1)}`
+      `M ${topCenterX.toFixed(1)} ${topY.toFixed(1)} L ${(railX + rc).toFixed(1)} ${topY.toFixed(1)} Q ${railX.toFixed(1)} ${topY.toFixed(1)} ${railX.toFixed(1)} ${(topY + rc).toFixed(1)} L ${railX.toFixed(1)} ${(lastCenterY - rc).toFixed(1)}`
     );
-    // Ramita horizontal hacia cada tarjeta de colaborador
+    // Ramita horizontal redondeada hacia cada tarjeta de colaborador
     for (const mb of memberBoxes) {
       const cy = mb.y + mb.h / 2;
-      connectorPaths.push(`M ${railX.toFixed(1)} ${cy.toFixed(1)} L ${mb.x.toFixed(1)} ${cy.toFixed(1)}`);
+      connectorPaths.push(
+        `M ${railX.toFixed(1)} ${(cy - rc).toFixed(1)} Q ${railX.toFixed(1)} ${cy.toFixed(1)} ${(railX + rc).toFixed(1)} ${cy.toFixed(1)} L ${mb.x.toFixed(1)} ${cy.toFixed(1)}`
+      );
     }
   }
 
-  const groupRectsSvg = [];
-
-  const defsSvg = [];
+  const defsSvg = [
+    `<pattern id="org-dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1" fill="#E4E4E7" /></pattern>`,
+    `<filter id="card-shadow" x="-12%" y="-12%" width="124%" height="132%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#18181B" flood-opacity="0.06" />
+    </filter>`,
+    `<filter id="dark-shadow" x="-12%" y="-12%" width="124%" height="136%">
+      <feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#18181B" flood-opacity="0.16" />
+    </filter>`
+  ];
   const cardsSvg = [];
   let clipIdx = 0;
 
@@ -149,19 +171,24 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
     if (!b) continue;
     const type = el.dataset.orgCard;
     const clipId = `org-clip-${++clipIdx}`;
+    const cardClipId = `org-card-clip-${clipIdx}`;
     defsSvg.push(
-      `<clipPath id="${clipId}"><rect x="${(b.x + 10).toFixed(1)}" y="${b.y.toFixed(1)}" width="${Math.max(10, b.w - 20).toFixed(1)}" height="${b.h.toFixed(1)}" /></clipPath>`
+      `<clipPath id="${clipId}"><rect x="${(b.x + 12).toFixed(1)}" y="${b.y.toFixed(1)}" width="${Math.max(10, b.w - 24).toFixed(1)}" height="${b.h.toFixed(1)}" /></clipPath>`
     );
 
     if (type === 'company') {
       const title = escapeXml(el.dataset.orgTitle || '');
       const subtitle = escapeXml(el.dataset.orgSubtitle || '');
+      const midYCard = b.y + b.h / 2;
       cardsSvg.push(`
-        <g>
+        <g filter="url(#dark-shadow)">
           <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="16" fill="#18181B" />
+          <circle cx="${(b.x + 28).toFixed(1)}" cy="${midYCard.toFixed(1)}" r="14" fill="#FFFFFF" fill-opacity="0.14" />
+          <rect x="${(b.x + 22.5).toFixed(1)}" y="${(midYCard - 6).toFixed(1)}" width="11" height="12" rx="1.8" fill="none" stroke="#FFFFFF" stroke-width="1.4" />
+          <path d="M ${(b.x + 26).toFixed(1)} ${(midYCard - 2).toFixed(1)} h 4 M ${(b.x + 26).toFixed(1)} ${(midYCard + 1.5).toFixed(1)} h 4" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round" />
           <g clip-path="url(#${clipId})">
-            <text x="${(b.x + 18).toFixed(1)}" y="${(b.y + 24).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">${title}</text>
-            <text x="${(b.x + 18).toFixed(1)}" y="${(b.y + 40).toFixed(1)}" font-family="'JetBrains Mono', monospace" font-size="10" fill="#D4D4D8">${subtitle}</text>
+            <text x="${(b.x + 50).toFixed(1)}" y="${(midYCard - 2).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">${title}</text>
+            <text x="${(b.x + 50).toFixed(1)}" y="${(midYCard + 13).toFixed(1)}" font-family="'JetBrains Mono', monospace" font-size="10" fill="#D4D4D8">${subtitle}</text>
           </g>
         </g>
       `);
@@ -169,14 +196,33 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
       const areaTitle = escapeXml((el.dataset.orgTitle || '').toUpperCase());
       const person = escapeXml(el.dataset.orgPerson || 'Sin jefe asignado');
       const role = escapeXml(el.dataset.orgRole || '');
+      const code = escapeXml(el.dataset.orgCode || '');
       const hasBoss = el.dataset.orgHasBoss === '1';
+
+      defsSvg.push(
+        `<clipPath id="${cardClipId}"><rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="16" /></clipPath>`
+      );
+
+      // Centrar verticalmente los renglones dentro de la tarjeta para evitar huecos vacíos
+      const lines = [
+        { text: areaTitle, dy: 0, size: 9, weight: 700, fill: '#71717A', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", spacing: '0.8' },
+        { text: person, dy: 17, size: 13, weight: 700, fill: hasBoss ? '#18181B' : '#71717A', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", spacing: '0' }
+      ];
+      if (role) {
+        lines.push({ text: role, dy: 33, size: 11, weight: 400, fill: '#52525B', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", spacing: '0' });
+      }
+      if (code) {
+        lines.push({ text: code, dy: role ? 48 : 33, size: 9.5, weight: 500, fill: '#71717A', family: "'JetBrains Mono', monospace", spacing: '0' });
+      }
+      const blockH = lines[lines.length - 1].dy + 6;
+      const startY = b.y + Math.max(22, (b.h - blockH) / 2 + 10);
+
       cardsSvg.push(`
-        <g>
-          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="16" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.2" />
+        <g filter="url(#card-shadow)">
+          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="16" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.15" />
+          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="3.5" fill="#18181B" clip-path="url(#${cardClipId})" />
           <g clip-path="url(#${clipId})">
-            <text x="${(b.x + 14).toFixed(1)}" y="${(b.y + 22).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.6" fill="#71717A">${areaTitle}</text>
-            <text x="${(b.x + 14).toFixed(1)}" y="${(b.y + 41).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="${hasBoss ? '#18181B' : '#71717A'}">${person}</text>
-            ${role ? `<text x="${(b.x + 14).toFixed(1)}" y="${(b.y + 57).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#52525B">${role}</text>` : ''}
+            ${lines.map(ln => `<text x="${(b.x + 14).toFixed(1)}" y="${(startY + ln.dy).toFixed(1)}" font-family="${ln.family}" font-size="${ln.size}" font-weight="${ln.weight}" letter-spacing="${ln.spacing}" fill="${ln.fill}">${ln.text}</text>`).join('\n            ')}
           </g>
         </g>
       `);
@@ -184,34 +230,46 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
       const person = escapeXml(el.dataset.orgPerson || '');
       const role = escapeXml(el.dataset.orgRole || '');
       const code = escapeXml(el.dataset.orgCode || '');
+      const lines = [
+        { text: person, dy: 0, size: 12, weight: 700, fill: '#18181B', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" }
+      ];
+      if (role) {
+        lines.push({ text: role, dy: 15, size: 10.5, weight: 400, fill: '#52525B', family: "'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" });
+      }
+      if (code) {
+        lines.push({ text: code, dy: role ? 30 : 16, size: 9.5, weight: 500, fill: '#71717A', family: "'JetBrains Mono', monospace" });
+      }
+      const blockH = lines[lines.length - 1].dy + 4;
+      const startY = b.y + Math.max(20, (b.h - blockH) / 2 + 8);
+
       cardsSvg.push(`
-        <g>
-          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="14" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.1" />
+        <g filter="url(#card-shadow)">
+          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="14" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.15" />
           <g clip-path="url(#${clipId})">
-            <text x="${(b.x + 12).toFixed(1)}" y="${(b.y + 22).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#18181B">${person}</text>
-            <text x="${(b.x + 12).toFixed(1)}" y="${(b.y + 38).toFixed(1)}" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#52525B">${role}</text>
-            ${code ? `<text x="${(b.x + 12).toFixed(1)}" y="${(b.y + 53).toFixed(1)}" font-family="'JetBrains Mono', monospace" font-size="9.5" fill="#71717A">${code}</text>` : ''}
+            ${lines.map(ln => `<text x="${(b.x + 12).toFixed(1)}" y="${(startY + ln.dy).toFixed(1)}" font-family="${ln.family}" font-size="${ln.size}" font-weight="${ln.weight}" fill="${ln.fill}">${ln.text}</text>`).join('\n            ')}
           </g>
         </g>
       `);
     }
   }
 
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const finalH = svgH + 16;
+
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${finalH}" width="${svgW}" height="${finalH}">
   <defs>
     ${defsSvg.join('\n    ')}
   </defs>
   <rect width="100%" height="100%" fill="#F9FAFB" />
-  <g fill="none" stroke="#D4D4D8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <rect width="100%" height="100%" fill="url(#org-dots)" />
+  <g fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
     ${connectorPaths.map(d => `<path d="${d}" />`).join('\n    ')}
-  </g>
-  <g>
-    ${groupRectsSvg.join('\n    ')}
   </g>
   <g>
     ${cardsSvg.join('\n')}
   </g>
+  <text x="${(svgW - 20).toFixed(1)}" y="${(finalH - 12).toFixed(1)}" text-anchor="end" font-family="'JetBrains Mono', monospace" font-size="9" fill="#A1A1AA">Access · Organigrama · ${todayStr}</text>
 </svg>`;
 }
 
@@ -362,6 +420,7 @@ const OrgChartNode = {
         :data-org-title="node.nombre"
         :data-org-person="node.jefe ? node.jefe.nombre : 'Sin jefe asignado'"
         :data-org-role="node.jefe ? node.jefe.puesto : ''"
+        :data-org-code="node.jefe ? ('ID ' + node.jefe.codigo_empleado) : ''"
         :data-org-has-boss="node.jefe ? '1' : '0'"
         @contextmenu.prevent.stop="$emit('open-context-menu', { event: $event, node })"
         class="w-[228px] bg-white rounded-2xl border p-3.5 transition-all text-left flex flex-col"
@@ -388,6 +447,7 @@ const OrgChartNode = {
         <div v-if="node.jefe" class="mt-1">
           <p class="text-[13px] font-bold text-charcoal-900 truncate leading-snug" :title="node.jefe.nombre">{{ node.jefe.nombre }}</p>
           <p class="text-[11px] text-charcoal-500 truncate mt-0.5" :title="node.jefe.puesto">{{ node.jefe.puesto }}</p>
+          <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ node.jefe.codigo_empleado }}</span>
         </div>
 
         <div v-else class="mt-1.5 flex items-center justify-between gap-2">
@@ -513,6 +573,7 @@ const OrgChartNode = {
             <template v-if="node.jefe">
               <p class="text-sm font-bold text-charcoal-900 truncate mt-0.5">{{ node.jefe.nombre }}</p>
               <p class="text-[11px] text-charcoal-500 truncate">{{ node.jefe.puesto }}</p>
+              <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ node.jefe.codigo_empleado }}</span>
             </template>
             <div v-else class="mt-1 flex items-center gap-2">
               <span class="text-xs font-medium text-charcoal-400">Sin jefe asignado</span>
