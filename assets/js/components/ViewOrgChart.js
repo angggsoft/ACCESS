@@ -117,7 +117,6 @@ const OrgChartNode = {
   template: `
     <li v-if="mode === 'tree'">
       <div
-        @mousedown.stop
         class="w-[264px] bg-white rounded-2xl border transition-all text-left flex flex-col overflow-hidden"
         :class="isDirectMatch
           ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
@@ -228,7 +227,6 @@ const OrgChartNode = {
         <template v-if="membersOpen && filteredMembers.length > 0">
           <li v-for="m in filteredMembers" :key="'tree-m-' + node.id + '-' + m.id">
             <div
-              @mousedown.stop
               class="w-[192px] bg-white rounded-2xl border p-3 transition-all text-left"
               :class="isMemberHighlighted(m)
                 ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
@@ -403,14 +401,29 @@ export default {
     const searchQuery = ref('');
     const viewMode = ref(isMobile.value ? 'list' : 'tree');
 
+    const canvasRef = ref(null);
+    const treeRef = ref(null);
     const zoom = ref(1);
     const panX = ref(0);
     const panY = ref(0);
     const isDragging = ref(false);
+    const isAnimatingTransform = ref(false);
     let dragStartX = 0;
     let dragStartY = 0;
     let dragOriginX = 0;
     let dragOriginY = 0;
+    let pointerDownActive = false;
+    let animTimer = null;
+
+    // Estado para gestos táctiles (1 dedo = paneo, 2 dedos = pinch-to-zoom)
+    let touchMode = null; // 'pan' | 'pinch' | null
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
+    let pinchMidX = 0;
+    let pinchMidY = 0;
+
+    const MIN_ZOOM = 0.25;
+    const MAX_ZOOM = 2.0;
 
     const expandSignal = ref(0);
     const collapseSignal = ref(0);
@@ -456,24 +469,106 @@ export default {
       loadOrgChart();
     });
 
+    function triggerSmoothTransform() {
+      isAnimatingTransform.value = true;
+      if (animTimer) clearTimeout(animTimer);
+      animTimer = setTimeout(() => {
+        isAnimatingTransform.value = false;
+      }, 180);
+    }
+
+    function clampZoom(val) {
+      return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, val));
+    }
+
+    function zoomAtPoint(nextZoom, clientX, clientY, smooth = false) {
+      const clamped = Number(clampZoom(nextZoom).toFixed(3));
+      const el = canvasRef.value;
+      if (!el || clamped === zoom.value) {
+        if (smooth) triggerSmoothTransform();
+        zoom.value = clamped;
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      // El origen de transform es 'top center' respecto al centro superior del contenido
+      const originX = rect.left + rect.width / 2;
+      const originY = rect.top + 28;
+      const dx = clientX - originX - panX.value;
+      const dy = clientY - originY - panY.value;
+      const scaleRatio = clamped / zoom.value;
+      if (smooth) triggerSmoothTransform();
+      panX.value = panX.value - dx * (scaleRatio - 1);
+      panY.value = panY.value - dy * (scaleRatio - 1);
+      zoom.value = clamped;
+    }
+
     function resetViewport() {
+      triggerSmoothTransform();
       zoom.value = 1;
       panX.value = 0;
       panY.value = 0;
     }
 
+    function fitToScreen() {
+      const canvasEl = canvasRef.value;
+      const contentEl = treeRef.value;
+      if (!canvasEl || !contentEl) {
+        resetViewport();
+        return;
+      }
+      const prevZoom = zoom.value;
+      const cRect = canvasEl.getBoundingClientRect();
+      const tWidth = contentEl.scrollWidth || contentEl.offsetWidth || 1;
+      const tHeight = contentEl.scrollHeight || contentEl.offsetHeight || 1;
+      const availW = Math.max(200, cRect.width - 64);
+      const availH = Math.max(200, cRect.height - 96);
+      const fitZoom = clampZoom(Math.min(availW / tWidth, availH / tHeight, 1.1));
+      triggerSmoothTransform();
+      zoom.value = Number(fitZoom.toFixed(2));
+      panX.value = 0;
+      panY.value = 12;
+      if (prevZoom === zoom.value && panX.value === 0) {
+        panY.value = 12;
+      }
+    }
+
     function zoomIn() {
-      zoom.value = Math.min(1.4, Number((zoom.value + 0.1).toFixed(2)));
+      const el = canvasRef.value;
+      if (!el) {
+        triggerSmoothTransform();
+        zoom.value = clampZoom(Number((zoom.value + 0.15).toFixed(2)));
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      zoomAtPoint(zoom.value * 1.18, r.left + r.width / 2, r.top + r.height / 2, true);
     }
 
     function zoomOut() {
-      zoom.value = Math.max(0.5, Number((zoom.value - 0.1).toFixed(2)));
+      const el = canvasRef.value;
+      if (!el) {
+        triggerSmoothTransform();
+        zoom.value = clampZoom(Number((zoom.value - 0.15).toFixed(2)));
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      zoomAtPoint(zoom.value / 1.18, r.left + r.width / 2, r.top + r.height / 2, true);
+    }
+
+    function onCanvasWheel(e) {
+      if (viewMode.value !== 'tree') return;
+      isAnimatingTransform.value = false;
+      // Soportar rueda normal y pinch de trackpad (ctrlKey) con sensibilidad adaptativa
+      const delta = e.ctrlKey ? -e.deltaY * 0.01 : -e.deltaY * 0.0018;
+      const factor = Math.exp(delta);
+      zoomAtPoint(zoom.value * factor, e.clientX, e.clientY, false);
     }
 
     function onCanvasPointerDown(e) {
       if (e.button !== 0 || viewMode.value !== 'tree') return;
       if (e.target.closest('button, input, select')) return;
-      isDragging.value = true;
+      pointerDownActive = true;
+      isDragging.value = false;
+      isAnimatingTransform.value = false;
       dragStartX = e.clientX;
       dragStartY = e.clientY;
       dragOriginX = panX.value;
@@ -481,13 +576,85 @@ export default {
     }
 
     function onCanvasPointerMove(e) {
-      if (!isDragging.value) return;
-      panX.value = dragOriginX + (e.clientX - dragStartX);
-      panY.value = dragOriginY + (e.clientY - dragStartY);
+      if (!pointerDownActive) return;
+      const dx = e.clientX - dragStartX;
+      const dy = e.clientY - dragStartY;
+      if (!isDragging.value && Math.hypot(dx, dy) > 4) {
+        isDragging.value = true;
+      }
+      if (isDragging.value) {
+        panX.value = dragOriginX + dx;
+        panY.value = dragOriginY + dy;
+      }
     }
 
     function onCanvasPointerUp() {
+      pointerDownActive = false;
       isDragging.value = false;
+    }
+
+    function onCanvasDblClick(e) {
+      if (viewMode.value !== 'tree') return;
+      if (e.target.closest('button, input, select')) return;
+      if (zoom.value < 1.15) {
+        zoomAtPoint(Math.min(1.35, zoom.value * 1.35), e.clientX, e.clientY, true);
+      } else {
+        resetViewport();
+      }
+    }
+
+    function getTouchDist(t1, t2) {
+      return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+    }
+
+    function onCanvasTouchStart(e) {
+      if (viewMode.value !== 'tree') return;
+      if (e.target.closest('button, input, select')) return;
+      isAnimatingTransform.value = false;
+      if (e.touches.length === 1) {
+        touchMode = 'pan';
+        dragStartX = e.touches[0].clientX;
+        dragStartY = e.touches[0].clientY;
+        dragOriginX = panX.value;
+        dragOriginY = panY.value;
+      } else if (e.touches.length === 2) {
+        touchMode = 'pinch';
+        pinchStartDist = getTouchDist(e.touches[0], e.touches[1]) || 1;
+        pinchStartZoom = zoom.value;
+        pinchMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        pinchMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      }
+    }
+
+    function onCanvasTouchMove(e) {
+      if (viewMode.value !== 'tree' || !touchMode) return;
+      if (touchMode === 'pan' && e.touches.length === 1) {
+        panX.value = dragOriginX + (e.touches[0].clientX - dragStartX);
+        panY.value = dragOriginY + (e.touches[0].clientY - dragStartY);
+      } else if (e.touches.length === 2) {
+        touchMode = 'pinch';
+        const dist = getTouchDist(e.touches[0], e.touches[1]) || 1;
+        const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const nextZ = pinchStartZoom * (dist / pinchStartDist);
+        panX.value += (midX - pinchMidX);
+        panY.value += (midY - pinchMidY);
+        pinchMidX = midX;
+        pinchMidY = midY;
+        zoomAtPoint(nextZ, midX, midY, false);
+      }
+    }
+
+    function onCanvasTouchEnd(e) {
+      if (e.touches.length === 1) {
+        touchMode = 'pan';
+        dragStartX = e.touches[0].clientX;
+        dragStartY = e.touches[0].clientY;
+        dragOriginX = panX.value;
+        dragOriginY = panY.value;
+      } else if (e.touches.length === 0) {
+        touchMode = null;
+      }
     }
 
     const sucursales = computed(() => orgData.value?.sucursales || []);
@@ -587,10 +754,13 @@ export default {
       selectedBranchId,
       searchQuery,
       viewMode,
+      canvasRef,
+      treeRef,
       zoom,
       panX,
       panY,
       isDragging,
+      isAnimatingTransform,
       expandSignal,
       collapseSignal,
       showUnassigned,
@@ -608,11 +778,17 @@ export default {
       availableParentAreasForEdit,
       loadOrgChart,
       resetViewport,
+      fitToScreen,
       zoomIn,
       zoomOut,
+      onCanvasWheel,
+      onCanvasDblClick,
       onCanvasPointerDown,
       onCanvasPointerMove,
       onCanvasPointerUp,
+      onCanvasTouchStart,
+      onCanvasTouchMove,
+      onCanvasTouchEnd,
       openHierarchyEditor,
       closeHierarchyEditor,
       saveHierarchyEditor,
@@ -752,12 +928,19 @@ export default {
         <!-- VISTA ÁRBOL A PANTALLA COMPLETA DEL MÓDULO -->
         <div
           v-if="viewMode === 'tree'"
-          class="flex-1 min-h-[520px] h-[calc(100dvh-250px)] relative rounded-3xl border border-charcoal-200 org-canvas-dots shadow-sm overflow-hidden flex flex-col select-none"
+          ref="canvasRef"
+          class="flex-1 min-h-[520px] h-[calc(100dvh-250px)] relative rounded-3xl border border-charcoal-200 org-canvas-dots shadow-sm overflow-hidden flex flex-col select-none touch-none"
           :class="isDragging ? 'cursor-grabbing' : 'cursor-grab'"
+          @wheel.prevent="onCanvasWheel"
+          @dblclick="onCanvasDblClick"
           @mousedown="onCanvasPointerDown"
           @mousemove="onCanvasPointerMove"
           @mouseup="onCanvasPointerUp"
-          @mouseleave="onCanvasPointerUp">
+          @mouseleave="onCanvasPointerUp"
+          @touchstart.passive="onCanvasTouchStart"
+          @touchmove.prevent="onCanvasTouchMove"
+          @touchend="onCanvasTouchEnd"
+          @touchcancel="onCanvasTouchEnd">
 
           <!-- Controles flotantes -->
           <div class="px-4 pt-3.5 pb-1 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-10 shrink-0">
@@ -786,7 +969,7 @@ export default {
                 class="w-7 h-7 rounded-full hover:bg-charcoal-100 text-charcoal-700 flex items-center justify-center cursor-pointer">
                 <i class="ph ph-minus text-xs"></i>
               </button>
-              <span class="px-1.5 text-[11px] mono-code font-bold text-charcoal-800">{{ Math.round(zoom * 100) }}%</span>
+              <span class="px-1.5 text-[11px] mono-code font-bold text-charcoal-800 min-w-[44px] text-center">{{ Math.round(zoom * 100) }}%</span>
               <button
                 type="button"
                 @click="zoomIn"
@@ -794,25 +977,35 @@ export default {
                 class="w-7 h-7 rounded-full hover:bg-charcoal-100 text-charcoal-700 flex items-center justify-center cursor-pointer">
                 <i class="ph ph-plus text-xs"></i>
               </button>
+              <span class="w-px h-4 bg-charcoal-200 mx-0.5"></span>
+              <button
+                type="button"
+                @click="fitToScreen"
+                title="Ajustar todo el organigrama a la pantalla"
+                class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
+                <i class="ph ph-frame-corners text-xs"></i>
+                <span>Ajustar</span>
+              </button>
               <button
                 type="button"
                 @click="resetViewport"
-                title="Restablecer vista"
+                title="Restablecer zoom al 100% y centrar"
                 class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer">
-                Centrar
+                100%
               </button>
             </div>
           </div>
 
-          <!-- Lienzo desplazable con nodo Empresa raíz y ramas -->
-          <div class="flex-1 overflow-auto p-6 sm:p-8 flex justify-center items-start">
+          <!-- Lienzo infinito libre con nodo Empresa raíz y ramas -->
+          <div class="flex-1 relative overflow-visible pt-4 pb-10 flex justify-center items-start">
             <div
-              class="org-tree origin-top transition-transform duration-100"
-              :style="{ transform: 'translate(' + panX + 'px, ' + panY + 'px) scale(' + zoom + ')' }">
+              ref="treeRef"
+              class="org-tree origin-top will-change-transform"
+              :class="isAnimatingTransform ? 'transition-transform duration-150 ease-out' : ''"
+              :style="{ transform: 'translate3d(' + panX + 'px, ' + panY + 'px, 0) scale(' + zoom + ')' }">
               <ul>
                 <li>
                   <div
-                    @mousedown.stop
                     class="px-5 py-3 rounded-2xl bg-[#18181B] text-white shadow-sm flex items-center gap-3">
                     <div class="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0">
                       <i class="ph ph-buildings text-base text-white"></i>
@@ -841,6 +1034,12 @@ export default {
                 </li>
               </ul>
             </div>
+          </div>
+
+          <!-- Ayuda discreta de navegación -->
+          <div class="pointer-events-none absolute bottom-3 right-3 hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 backdrop-blur-sm border border-charcoal-200/80 text-[10px] text-charcoal-500 shadow-2xs">
+            <i class="ph ph-hand-grabbing text-xs text-charcoal-400"></i>
+            <span>Arrastra para moverte · Rueda o pellizco para zoom · Doble clic para acercar</span>
           </div>
         </div>
 
