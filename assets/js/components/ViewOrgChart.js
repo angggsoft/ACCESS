@@ -152,18 +152,13 @@ const OrgChartNode = {
         <div class="p-3">
           <div
             v-if="node.jefe"
-            class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200/80 flex items-center gap-2.5">
-            <div class="w-8 h-8 rounded-full bg-[#18181B] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
-              {{ getInitials(node.jefe.nombre) }}
+            class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200/80">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[9px] font-bold uppercase tracking-wider text-charcoal-500">Jefe de Área</span>
+              <span class="text-[9px] mono-code text-charcoal-400">{{ node.jefe.codigo_empleado }}</span>
             </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between gap-1">
-                <span class="text-[9px] font-bold uppercase tracking-wider text-charcoal-500">Jefe de Área</span>
-                <span class="text-[9px] mono-code text-charcoal-400">{{ node.jefe.codigo_empleado }}</span>
-              </div>
-              <p class="text-xs font-bold text-charcoal-900 truncate" :title="node.jefe.nombre">{{ node.jefe.nombre }}</p>
-              <p class="text-[11px] text-charcoal-600 truncate" :title="node.jefe.puesto">{{ node.jefe.puesto }}</p>
-            </div>
+            <p class="text-xs font-bold text-charcoal-900 truncate mt-0.5" :title="node.jefe.nombre">{{ node.jefe.nombre }}</p>
+            <p class="text-[11px] text-charcoal-600 truncate" :title="node.jefe.puesto">{{ node.jefe.puesto }}</p>
           </div>
 
           <div
@@ -227,26 +222,19 @@ const OrgChartNode = {
         <template v-if="membersOpen && filteredMembers.length > 0">
           <li v-for="m in filteredMembers" :key="'tree-m-' + node.id + '-' + m.id">
             <div
-              class="w-[192px] bg-white rounded-2xl border p-3 transition-all text-left"
+              class="w-[180px] bg-white rounded-2xl border p-3 transition-all text-left"
               :class="isMemberHighlighted(m)
                 ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
                 : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
-              <div class="flex items-center gap-2.5">
-                <div class="w-8 h-8 rounded-full bg-charcoal-100 text-charcoal-800 text-[11px] font-bold flex items-center justify-center shrink-0">
-                  {{ getInitials(m.nombre) }}
-                </div>
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-1.5">
-                    <span class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</span>
-                    <span
-                      class="w-1.5 h-1.5 rounded-full shrink-0"
-                      :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"
-                      :title="m.estado"></span>
-                  </div>
-                  <p class="text-[11px] text-charcoal-600 truncate" :title="m.puesto">{{ m.puesto }}</p>
-                  <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ m.codigo_empleado }}</span>
-                </div>
+              <div class="flex items-center justify-between gap-1.5">
+                <span class="text-xs font-bold text-charcoal-900 truncate" :title="m.nombre">{{ m.nombre }}</span>
+                <span
+                  class="w-1.5 h-1.5 rounded-full shrink-0"
+                  :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"
+                  :title="m.estado"></span>
               </div>
+              <p class="text-[11px] text-charcoal-600 truncate mt-0.5" :title="m.puesto">{{ m.puesto }}</p>
+              <span class="text-[10px] mono-code text-charcoal-400 block mt-0.5">ID {{ m.codigo_empleado }}</span>
             </div>
           </li>
         </template>
@@ -295,18 +283,13 @@ const OrgChartNode = {
         </div>
 
         <div class="p-3.5 space-y-2.5">
-          <div v-if="node.jefe" class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200/80 flex items-center gap-2.5">
-            <div class="w-8 h-8 rounded-full bg-[#18181B] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
-              {{ getInitials(node.jefe.nombre) }}
+          <div v-if="node.jefe" class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200/80">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[9px] font-bold uppercase tracking-wider text-charcoal-500">Jefe de Área</span>
+              <span class="text-[10px] mono-code text-charcoal-400">{{ node.jefe.codigo_empleado }}</span>
             </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[9px] font-bold uppercase tracking-wider text-charcoal-500">Jefe de Área</span>
-                <span class="text-[10px] mono-code text-charcoal-400">{{ node.jefe.codigo_empleado }}</span>
-              </div>
-              <p class="text-xs font-bold text-charcoal-900 truncate">{{ node.jefe.nombre }}</p>
-              <p class="text-[11px] text-charcoal-600 truncate">{{ node.jefe.puesto }}</p>
-            </div>
+            <p class="text-xs font-bold text-charcoal-900 truncate mt-0.5">{{ node.jefe.nombre }}</p>
+            <p class="text-[11px] text-charcoal-600 truncate">{{ node.jefe.puesto }}</p>
           </div>
 
           <div v-else class="p-2.5 rounded-xl bg-amber-50/70 border border-dashed border-amber-300 flex items-center justify-between gap-2">
@@ -347,20 +330,15 @@ const OrgChartNode = {
         <div
           v-for="m in filteredMembers"
           :key="'ml-' + node.id + '-' + m.id"
-          class="p-2.5 rounded-2xl bg-white border flex items-center gap-2.5"
+          class="p-2.5 rounded-2xl bg-white border"
           :class="isMemberHighlighted(m) ? 'border-charcoal-900 ring-1 ring-charcoal-900/15' : 'border-charcoal-200'">
-          <div class="w-7 h-7 rounded-full bg-charcoal-100 text-charcoal-800 text-[10px] font-bold flex items-center justify-center shrink-0">
-            {{ getInitials(m.nombre) }}
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="text-xs font-bold text-charcoal-900 truncate">{{ m.nombre }}</span>
+            <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"></span>
           </div>
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-1.5">
-              <span class="text-xs font-bold text-charcoal-900 truncate">{{ m.nombre }}</span>
-              <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"></span>
-            </div>
-            <div class="flex items-center justify-between gap-1 text-[10px] text-charcoal-500">
-              <span class="truncate">{{ m.puesto }}</span>
-              <span class="mono-code text-charcoal-400 shrink-0">{{ m.codigo_empleado }}</span>
-            </div>
+          <div class="flex items-center justify-between gap-1 text-[10px] text-charcoal-500 mt-0.5">
+            <span class="truncate">{{ m.puesto }}</span>
+            <span class="mono-code text-charcoal-400 shrink-0">{{ m.codigo_empleado }}</span>
           </div>
         </div>
       </div>
@@ -1091,16 +1069,11 @@ export default {
           <div
             v-for="emp in unassignedEmployees"
             :key="'unassigned-' + emp.id"
-            class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200 flex items-center gap-2.5">
-            <div class="w-7 h-7 rounded-full bg-charcoal-100 text-charcoal-700 text-[10px] font-bold flex items-center justify-center shrink-0">
-              {{ getInitials(emp.nombre) }}
-            </div>
-            <div class="min-w-0 flex-1">
-              <p class="text-xs font-bold text-charcoal-900 truncate">{{ emp.nombre }}</p>
-              <p class="text-[10px] text-charcoal-500 truncate">
-                {{ emp.puesto }} · <span class="mono-code">{{ emp.codigo_empleado }}</span>
-              </p>
-            </div>
+            class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200">
+            <p class="text-xs font-bold text-charcoal-900 truncate">{{ emp.nombre }}</p>
+            <p class="text-[10px] text-charcoal-500 truncate mt-0.5">
+              {{ emp.puesto }} · <span class="mono-code">{{ emp.codigo_empleado }}</span>
+            </p>
           </div>
         </div>
       </div>
