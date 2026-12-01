@@ -202,6 +202,19 @@ function buildOrgSvgFromDom(rootEl, currentZoom = 1) {
           </g>
         </g>
       `);
+    } else if (type === 'branch') {
+      const title = escapeXml((el.dataset.orgTitle || '').toUpperCase());
+      const subtitle = escapeXml(el.dataset.orgSubtitle || '');
+      const midYCard = b.y + b.h / 2;
+      cardsSvg.push(`
+        <g filter="url(#card-shadow)">
+          <rect x="${b.x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${b.w.toFixed(1)}" height="${b.h.toFixed(1)}" rx="14" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="1.15" />
+          <g clip-path="url(#${clipId})">
+            <text x="${(b.x + b.w / 2).toFixed(1)}" y="${(midYCard - 2).toFixed(1)}" text-anchor="middle" font-family="'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700" letter-spacing="0.7" fill="#18181B">${title}</text>
+            ${subtitle ? `<text x="${(b.x + b.w / 2).toFixed(1)}" y="${(midYCard + 12).toFixed(1)}" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="9.5" fill="#71717A">${subtitle}</text>` : ''}
+          </g>
+        </g>
+      `);
     } else if (type === 'area') {
       const areaTitle = escapeXml((el.dataset.orgTitle || '').toUpperCase());
       const person = escapeXml(el.dataset.orgPerson || 'Sin jefe asignado');
@@ -942,8 +955,9 @@ export default {
       sin_area_count: 0
     });
     const treeRoots = computed(() => orgData.value?.tree || []);
+    const branchTrees = computed(() => orgData.value?.branch_trees || []);
     const unassignedEmployees = computed(() => orgData.value?.unassigned_employees || []);
-    const showBranchBadge = computed(() => sucursales.value.length > 1 && Number(selectedBranchId.value) === 0);
+    const showBranchBadge = computed(() => false);
 
     const filteredEditEmployees = computed(() => {
       const list = orgData.value?.employees_catalog || [];
@@ -960,8 +974,10 @@ export default {
       const allAreas = orgData.value?.areas_flat || [];
       if (!editingArea.value) return allAreas;
       const selfId = Number(editingArea.value.id);
+      const selfBranchId = Number(editingArea.value.sucursal_id || 0);
+      const sameBranchAreas = allAreas.filter(a => Number(a.sucursal_id || 0) === selfBranchId);
       const childrenByParent = new Map();
-      for (const a of allAreas) {
+      for (const a of sameBranchAreas) {
         const pid = a.area_padre_id != null ? Number(a.area_padre_id) : null;
         if (pid !== null) {
           if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
@@ -979,7 +995,7 @@ export default {
           }
         }
       }
-      return allAreas.filter(a => !forbidden.has(Number(a.id)));
+      return sameBranchAreas.filter(a => !forbidden.has(Number(a.id)));
     });
 
     function openHierarchyEditor(node) {
@@ -1026,13 +1042,36 @@ export default {
       contextMenu.value = null;
     }
 
-    function openContextMenu({ event, node }) {
-      if (!event || !node) return;
+    function openContextMenu({ event, node, branch }) {
+      if (!event || (!node && !branch)) return;
       const menuW = 240;
       const menuH = 140;
       const x = Math.min(Math.max(12, event.clientX), Math.max(12, window.innerWidth - menuW - 12));
       const y = Math.min(Math.max(12, event.clientY), Math.max(12, window.innerHeight - menuH - 12));
-      contextMenu.value = { x, y, node };
+      contextMenu.value = { x, y, node: node || null, branch: branch || null };
+    }
+
+    function downloadBranchOrgSvg(branch) {
+      closeContextMenu();
+      if (!branch) return;
+      if (viewMode.value !== 'tree' || !treeRef.value) {
+        emit('toast', 'Cambia a Vista Árbol para descargar el organigrama de la sucursal en SVG.', 'error');
+        return;
+      }
+      const branchLi = treeRef.value.querySelector(`li[data-org-branch-li="${branch.id}"]`);
+      if (!branchLi) {
+        emit('toast', 'No se encontró la rama de la sucursal en el tablero actual.', 'error');
+        return;
+      }
+      const svg = buildOrgSvgFromDom(branchLi, zoom.value);
+      if (!svg) {
+        emit('toast', 'No se pudo generar el SVG de esta sucursal.', 'error');
+        return;
+      }
+      const compSlug = slugifyFilename(orgData.value?.company?.nombre || props.company?.nombre || 'empresa');
+      const brSlug = slugifyFilename(branch.nombre || 'sucursal');
+      triggerSvgDownload(svg, `organigrama-${compSlug}-${brSlug}.svg`);
+      emit('toast', `Organigrama de "${branch.nombre}" descargado en SVG`);
     }
 
     function triggerSvgDownload(svgString, filename) {
@@ -1116,6 +1155,7 @@ export default {
       closeContextMenu,
       downloadFullOrgSvg,
       downloadAreaOrgSvg,
+      downloadBranchOrgSvg,
       canvasRef,
       treeRef,
       zoom,
@@ -1129,6 +1169,7 @@ export default {
       sucursales,
       stats,
       treeRoots,
+      branchTrees,
       unassignedEmployees,
       showBranchBadge,
       editingArea,
@@ -1409,20 +1450,43 @@ export default {
                     </div>
                   </div>
 
-                  <ul>
-                    <OrgChartNode
-                      v-for="root in treeRoots"
-                      :key="'tree-root-' + root.id"
-                      :node="root"
-                      mode="tree"
-                      :member-layout="memberLayout"
-                      :search-query="searchQuery"
-                      :expand-signal="expandSignal"
-                      :collapse-signal="collapseSignal"
-                      :show-branch-badge="showBranchBadge"
-                      @edit-hierarchy="openHierarchyEditor"
-                      @open-context-menu="openContextMenu"
-                    />
+                  <!-- Ramas separadas por sucursal con título de sucursal -->
+                  <ul v-if="branchTrees.length > 0">
+                    <li
+                      v-for="branch in branchTrees"
+                      :key="'tree-branch-' + branch.id"
+                      :data-org-branch-li="branch.id">
+                      <div
+                        data-org-card="branch"
+                        :data-org-title="branch.nombre"
+                        :data-org-subtitle="branch.areas_count + ' área(s) · ' + branch.empleados_count + ' colab.'"
+                        @contextmenu.prevent.stop="openContextMenu({ event: $event, branch })"
+                        class="px-5 py-2.5 rounded-2xl bg-charcoal-100 border border-charcoal-200 text-center shadow-2xs min-w-[190px]">
+                        <div class="flex items-center justify-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-charcoal-900">
+                          <i class="ph ph-map-pin text-xs text-charcoal-500"></i>
+                          <span>{{ branch.nombre }}</span>
+                        </div>
+                        <div class="text-[10px] mono-code text-charcoal-500 mt-0.5">
+                          {{ branch.areas_count }} área(s) · {{ branch.empleados_count }} colab.
+                        </div>
+                      </div>
+
+                      <ul>
+                        <OrgChartNode
+                          v-for="root in branch.roots"
+                          :key="'tree-root-' + root.id"
+                          :node="root"
+                          mode="tree"
+                          :member-layout="memberLayout"
+                          :search-query="searchQuery"
+                          :expand-signal="expandSignal"
+                          :collapse-signal="collapseSignal"
+                          :show-branch-badge="showBranchBadge"
+                          @edit-hierarchy="openHierarchyEditor"
+                          @open-context-menu="openContextMenu"
+                        />
+                      </ul>
+                    </li>
                   </ul>
                 </li>
               </ul>
@@ -1432,12 +1496,12 @@ export default {
           <!-- Ayuda discreta de navegación -->
           <div class="pointer-events-none absolute bottom-3 right-3 hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 backdrop-blur-sm border border-charcoal-200/80 text-[10px] text-charcoal-500 shadow-2xs">
             <i class="ph ph-hand-grabbing text-xs text-charcoal-400"></i>
-            <span>Arrastra para moverte · Rueda para zoom · Clic derecho en un área para descargar sub-organigrama</span>
+            <span>Arrastra para moverte · Rueda para zoom · Clic derecho en sucursal o área para descargar SVG</span>
           </div>
         </div>
 
         <!-- VISTA LISTA JERÁRQUICA -->
-        <div v-else class="space-y-3">
+        <div v-else class="space-y-4">
           <div class="flex items-center justify-end gap-2">
             <button
               type="button"
@@ -1453,17 +1517,30 @@ export default {
             </button>
           </div>
 
-          <OrgChartNode
-            v-for="root in treeRoots"
-            :key="'list-root-' + root.id"
-            :node="root"
-            mode="list"
-            :search-query="searchQuery"
-            :expand-signal="expandSignal"
-            :collapse-signal="collapseSignal"
-            :show-branch-badge="showBranchBadge"
-            @edit-hierarchy="openHierarchyEditor"
-          />
+          <div v-for="branch in branchTrees" :key="'list-branch-' + branch.id" class="space-y-3">
+            <div class="px-4 py-2.5 rounded-2xl bg-charcoal-100/90 border border-charcoal-200 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <i class="ph ph-map-pin text-sm text-charcoal-500 shrink-0"></i>
+                <span class="text-xs font-bold uppercase tracking-wider text-charcoal-900 truncate">{{ branch.nombre }}</span>
+              </div>
+              <span class="text-[10px] mono-code text-charcoal-500 shrink-0">
+                {{ branch.areas_count }} área(s) · {{ branch.empleados_count }} colab.
+              </span>
+            </div>
+
+            <OrgChartNode
+              v-for="root in branch.roots"
+              :key="'list-root-' + root.id"
+              :node="root"
+              mode="list"
+              :search-query="searchQuery"
+              :expand-signal="expandSignal"
+              :collapse-signal="collapseSignal"
+              :show-branch-badge="showBranchBadge"
+              @edit-hierarchy="openHierarchyEditor"
+              @open-context-menu="openContextMenu"
+            />
+          </div>
         </div>
       </template>
 
@@ -1589,33 +1666,45 @@ export default {
         </div>
       </div>
 
-      <!-- MENÚ CONTEXTUAL (CLIC DERECHO EN ÁREA) -->
+      <!-- MENÚ CONTEXTUAL (CLIC DERECHO EN ÁREA O SUCURSAL) -->
       <div
         v-if="contextMenu"
         @click.stop
         :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
-        class="fixed z-[70] w-60 bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-1.5 text-xs animate-in fade-in duration-100">
+        class="fixed z-[70] w-64 bg-white rounded-2xl border border-charcoal-200 shadow-2xl p-1.5 text-xs animate-in fade-in duration-100">
         <div class="px-3 py-2 border-b border-charcoal-100 mb-1">
           <span class="text-[10px] font-bold uppercase tracking-wider text-charcoal-400 block truncate">
-            {{ contextMenu.node?.nombre }}
+            {{ contextMenu.branch ? ('Sucursal · ' + contextMenu.branch.nombre) : contextMenu.node?.nombre }}
           </span>
         </div>
 
-        <button
-          type="button"
-          @click="downloadAreaOrgSvg(contextMenu.node)"
-          class="w-full text-left px-3 py-2 rounded-xl hover:bg-charcoal-100 text-charcoal-900 font-semibold flex items-center gap-2.5 transition-colors cursor-pointer">
-          <i class="ph ph-download-simple text-sm text-charcoal-500 shrink-0"></i>
-          <span>Descargar sub-organigrama (SVG)</span>
-        </button>
+        <template v-if="contextMenu.branch">
+          <button
+            type="button"
+            @click="downloadBranchOrgSvg(contextMenu.branch)"
+            class="w-full text-left px-3 py-2 rounded-xl hover:bg-charcoal-100 text-charcoal-900 font-semibold flex items-center gap-2.5 transition-colors cursor-pointer">
+            <i class="ph ph-download-simple text-sm text-charcoal-500 shrink-0"></i>
+            <span>Descargar sucursal (SVG)</span>
+          </button>
+        </template>
 
-        <button
-          type="button"
-          @click="openHierarchyEditor(contextMenu.node); closeContextMenu()"
-          class="w-full text-left px-3 py-2 rounded-xl hover:bg-charcoal-100 text-charcoal-800 font-semibold flex items-center gap-2.5 transition-colors cursor-pointer">
-          <i class="ph ph-sliders-horizontal text-sm text-charcoal-500 shrink-0"></i>
-          <span>Configurar jerarquía</span>
-        </button>
+        <template v-else-if="contextMenu.node">
+          <button
+            type="button"
+            @click="downloadAreaOrgSvg(contextMenu.node)"
+            class="w-full text-left px-3 py-2 rounded-xl hover:bg-charcoal-100 text-charcoal-900 font-semibold flex items-center gap-2.5 transition-colors cursor-pointer">
+            <i class="ph ph-download-simple text-sm text-charcoal-500 shrink-0"></i>
+            <span>Descargar sub-organigrama (SVG)</span>
+          </button>
+
+          <button
+            type="button"
+            @click="openHierarchyEditor(contextMenu.node); closeContextMenu()"
+            class="w-full text-left px-3 py-2 rounded-xl hover:bg-charcoal-100 text-charcoal-800 font-semibold flex items-center gap-2.5 transition-colors cursor-pointer">
+            <i class="ph ph-sliders-horizontal text-sm text-charcoal-500 shrink-0"></i>
+            <span>Configurar jerarquía</span>
+          </button>
+        </template>
       </div>
 
     </div>

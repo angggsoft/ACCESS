@@ -6440,10 +6440,12 @@ def validate_area_parent(
     conn: DualConnection,
     empresa_id: int,
     area_id: Optional[int],
-    candidate_parent_id: Optional[int]
+    candidate_parent_id: Optional[int],
+    target_sucursal_id: Optional[int] = None
 ) -> Tuple[bool, str]:
     """
-    Valida que el área superior pertenezca a la misma empresa y no genere ciclos jerárquicos.
+    Valida que el área superior pertenezca a la misma empresa y sucursal,
+    y que no genere ciclos jerárquicos.
     """
     if candidate_parent_id is None:
         return True, ""
@@ -6453,15 +6455,27 @@ def validate_area_parent(
         return False, "Un área no puede depender de sí misma."
 
     rows = conn.execute(
-        "SELECT id, area_padre_id FROM areas WHERE empresa_id = ?",
+        "SELECT id, sucursal_id, area_padre_id FROM areas WHERE empresa_id = ?",
         (int(empresa_id),)
     ).fetchall()
     parent_map: Dict[int, Optional[int]] = {
         int(r["id"]): (int(r["area_padre_id"]) if r["area_padre_id"] is not None else None)
         for r in rows
     }
+    branch_map: Dict[int, int] = {
+        int(r["id"]): int(r["sucursal_id"] or 1)
+        for r in rows
+    }
     if parent_int not in parent_map:
         return False, "El área superior seleccionada no pertenece a esta empresa."
+
+    expected_suc = (
+        int(target_sucursal_id)
+        if target_sucursal_id is not None
+        else (branch_map.get(int(area_id)) if area_id is not None else None)
+    )
+    if expected_suc is not None and branch_map.get(parent_int) != expected_suc:
+        return False, "No se pueden combinar áreas de sucursales diferentes."
 
     if area_id is not None:
         target_id = int(area_id)
@@ -6630,10 +6644,6 @@ def get_company_org_chart(empresa_id: int, sucursal_id: Optional[int] = None) ->
             target_aid: Optional[int] = None
             if norm_emp_area:
                 target_aid = area_key_map.get((int(e["sucursal_id"] or 1), norm_emp_area))
-                if target_aid is None:
-                    same_name_ids = area_name_map.get(norm_emp_area, [])
-                    if len(same_name_ids) == 1:
-                        target_aid = same_name_ids[0]
 
             if target_aid is not None and target_aid in nodes_by_id:
                 assigned_emp_ids.add(e["id"])
@@ -6649,7 +6659,7 @@ def get_company_org_chart(empresa_id: int, sucursal_id: Optional[int] = None) ->
                 key=lambda m: (0 if m["estado"] == "ACTIVO" else 1, _natural_code_sort_key(m["codigo_empleado"]))
             )
 
-        # Construir árbol evitando cualquier ciclo o nodo huérfano
+        # Construir árbol evitando cualquier ciclo y sin mezclar áreas de sucursales diferentes
         def _creates_cycle(child_id: int, parent_id: int) -> bool:
             curr: Optional[int] = parent_id
             seen = {child_id}
@@ -6664,7 +6674,13 @@ def get_company_org_chart(empresa_id: int, sucursal_id: Optional[int] = None) ->
         roots: List[Dict[str, Any]] = []
         for aid, node in nodes_by_id.items():
             pid = node["area_padre_id"]
-            if pid is not None and pid in nodes_by_id and pid != aid and not _creates_cycle(aid, pid):
+            if (
+                pid is not None
+                and pid in nodes_by_id
+                and pid != aid
+                and nodes_by_id[pid]["sucursal_id"] == node["sucursal_id"]
+                and not _creates_cycle(aid, pid)
+            ):
                 nodes_by_id[pid]["children"].append(node)
             else:
                 roots.append(node)
@@ -6684,6 +6700,32 @@ def get_company_org_chart(empresa_id: int, sucursal_id: Optional[int] = None) ->
 
         for r_node in roots:
             _compute_totals(r_node)
+
+        # Agrupar ramas raíz por sucursal para no mezclar áreas de sucursales distintas
+        roots_by_branch: Dict[int, List[Dict[str, Any]]] = {}
+        areas_count_by_branch: Dict[int, int] = {}
+        for n in nodes_by_id.values():
+            sid = int(n["sucursal_id"] or 1)
+            areas_count_by_branch[sid] = areas_count_by_branch.get(sid, 0) + 1
+        for r_node in roots:
+            sid = int(r_node["sucursal_id"] or 1)
+            roots_by_branch.setdefault(sid, []).append(r_node)
+
+        branch_trees: List[Dict[str, Any]] = []
+        for b in sucursales:
+            bid = int(b["id"])
+            if branch_filter is not None and bid != branch_filter:
+                continue
+            b_roots = roots_by_branch.get(bid, [])
+            if b_roots:
+                branch_trees.append({
+                    "id": bid,
+                    "nombre": b["nombre"],
+                    "codigo": b["codigo"],
+                    "empleados_count": b["empleados_count"],
+                    "areas_count": areas_count_by_branch.get(bid, 0),
+                    "roots": b_roots
+                })
 
         areas_con_jefe = sum(1 for n in nodes_by_id.values() if n["jefe"] is not None)
         empleados_activos = sum(1 for e in scoped_employees if e["estado"] == "ACTIVO")
@@ -6709,6 +6751,7 @@ def get_company_org_chart(empresa_id: int, sucursal_id: Optional[int] = None) ->
             "employees_catalog": employees_catalog,
             "areas_flat": areas_flat,
             "tree": roots,
+            "branch_trees": branch_trees,
             "unassigned_employees": unassigned_employees
         }
     finally:

@@ -428,10 +428,14 @@ export default {
 
     const availableParentAreas = computed(() => {
       const list = (props.companyAreas && props.companyAreas.length) ? props.companyAreas : (props.areas || []);
+      const targetBranchId = Number(form.value.sucursal_id || props.sucursalId || 0);
+      const branchFiltered = targetBranchId > 0
+        ? list.filter(item => Number(item.sucursal_id || 0) === targetBranchId)
+        : list;
       const selfId = form.value.id ? Number(form.value.id) : null;
-      if (!selfId) return list;
+      if (!selfId) return branchFiltered;
       const childrenMap = new Map();
-      for (const item of list) {
+      for (const item of branchFiltered) {
         const pid = item.area_padre_id != null ? Number(item.area_padre_id) : null;
         if (pid !== null) {
           if (!childrenMap.has(pid)) childrenMap.set(pid, []);
@@ -449,7 +453,7 @@ export default {
           }
         }
       }
-      return list.filter(item => !forbidden.has(Number(item.id)));
+      return branchFiltered.filter(item => !forbidden.has(Number(item.id)));
     });
 
     const selectedAreaParent = computed(() => {

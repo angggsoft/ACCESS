@@ -2641,11 +2641,13 @@ async def api_create_area(
                 raise HTTPException(status_code=400, detail="El jefe seleccionado no pertenece a esta empresa.")
             responsable = (mgr_row["nombre"] or "").strip() or "Por asignar"
 
+        target_branch_for_parent = int(old_row["sucursal_id"]) if (old_row and old_row["sucursal_id"]) else int(suc_id or 1)
         ok_parent, parent_err = db.validate_area_parent(
             conn,
             emp_id,
             int(area_id) if area_id else None,
-            area_padre_id
+            area_padre_id,
+            target_sucursal_id=target_branch_for_parent
         )
         if not ok_parent:
             raise HTTPException(status_code=400, detail=parent_err)
@@ -2782,7 +2784,7 @@ async def api_update_area_hierarchy(
     conn = db.get_conn()
     try:
         area_row = conn.execute(
-            "SELECT id, empresa_id, nombre, responsable, responsable_empleado_id, area_padre_id FROM areas WHERE id = ?",
+            "SELECT id, empresa_id, sucursal_id, nombre, responsable, responsable_empleado_id, area_padre_id FROM areas WHERE id = ?",
             (int(area_id),)
         ).fetchone()
         if not area_row:
@@ -2812,7 +2814,13 @@ async def api_update_area_hierarchy(
         area_padre_id = area_row["area_padre_id"]
         if "area_padre_id" in payload:
             area_padre_id = _parse_optional_int_id(payload.get("area_padre_id"), "ID de área superior")
-            ok_parent, parent_err = db.validate_area_parent(conn, emp_id, int(area_id), area_padre_id)
+            ok_parent, parent_err = db.validate_area_parent(
+                conn,
+                emp_id,
+                int(area_id),
+                area_padre_id,
+                target_sucursal_id=int(area_row["sucursal_id"] or 1)
+            )
             if not ok_parent:
                 raise HTTPException(status_code=400, detail=parent_err)
 

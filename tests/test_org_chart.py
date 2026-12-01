@@ -119,6 +119,21 @@ def run_tests():
             ti_area = next(a for a in r_areas_list.json()["areas"] if a["nombre"] == "Tecnología")
             assert ti_area["area_padre_nombre"] == "Dirección General"
 
+            # Intentar crear área en sucursal 2 dependiendo de un área de sucursal 1 debe ser rechazado (400)
+            r_cross_branch_parent = client.post(
+                "/api/areas",
+                json={
+                    "empresa_id": emp_id,
+                    "sucursal_id": suc2_id,
+                    "codigo": "OPS-BAD",
+                    "nombre": "Operaciones Cruzadas",
+                    "responsable_empleado_id": sofia["id"],
+                    "area_padre_id": dir_area["id"]
+                },
+                headers=headers
+            )
+            assert r_cross_branch_parent.status_code == 400, r_cross_branch_parent.text
+
             r_ops = client.post(
                 "/api/areas",
                 json={
@@ -126,8 +141,7 @@ def run_tests():
                     "sucursal_id": suc2_id,
                     "codigo": "OPS-01",
                     "nombre": "Operaciones",
-                    "responsable_empleado_id": sofia["id"],
-                    "area_padre_id": dir_area["id"]
+                    "responsable_empleado_id": sofia["id"]
                 },
                 headers=headers
             )
@@ -182,15 +196,21 @@ def run_tests():
             assert root["nombre"] == "Dirección General"
             assert root["jefe"]["id"] == ana["id"]
             assert len(root["miembros"]) == 0, "El jefe no debe duplicarse en miembros"
-            assert root["total_equipo_rama"] == 5
+            assert root["total_equipo_rama"] == 4
 
             children_by_name = {c["nombre"]: c for c in root["children"]}
             assert "Tecnología" in children_by_name
-            assert "Operaciones" in children_by_name
+            assert "Operaciones" not in children_by_name, "No debe combinar áreas de sucursales diferentes"
             ti_node = children_by_name["Tecnología"]
             assert ti_node["jefe"]["id"] == carlos["id"]
             assert [m["codigo_empleado"] for m in ti_node["miembros"]] == ["3", "4"]
             assert ti_node["total_equipo_rama"] == 3
+
+            # Verificar branch_trees separados por sucursal
+            branch_trees_by_id = {b["id"]: b for b in org["branch_trees"]}
+            assert set(branch_trees_by_id.keys()) == {suc1_id, suc2_id}
+            assert any(r["nombre"] == "Dirección General" for r in branch_trees_by_id[suc1_id]["roots"])
+            assert any(r["nombre"] == "Operaciones" for r in branch_trees_by_id[suc2_id]["roots"])
 
             # 4b. Organigrama filtrado por sucursal 2 (Planta Norte: semilla 'General' + 'Operaciones')
             r_org_s2 = client.get(f"/api/companies/{emp_id}/org-chart?sucursal_id={suc2_id}", headers=headers)
