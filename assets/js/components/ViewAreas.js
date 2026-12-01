@@ -4,6 +4,7 @@
 
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import ModalBase, { morphCollapseHooks } from './ModalBase.js';
+import ModalOrgChart from './ModalOrgChart.js';
 import ScheduleBlocksEditor from './ScheduleBlocksEditor.js';
 import { confirmDialog } from './ModalConfirm.js';
 import { useViewport } from '../composables/useViewport.js';
@@ -14,6 +15,7 @@ export default {
   name: 'ViewAreas',
   components: {
     ModalBase,
+    ModalOrgChart,
     ScheduleBlocksEditor,
     ViewAreasDesktop,
     ViewAreasMobile
@@ -22,6 +24,8 @@ export default {
     areas: { type: Array, default: () => [] },
     schedules: { type: Array, default: () => [] },
     companies: { type: Array, default: () => [] },
+    companyEmployees: { type: Array, default: () => [] },
+    companyAreas: { type: Array, default: () => [] },
     empresaId: { type: [Number, String, null], default: 1 },
     sucursalId: { type: [Number, String, null], default: 1 },
     initialSection: { type: String, default: 'empresas' }
@@ -369,6 +373,10 @@ export default {
     const isReapplyingRules = ref(false);
     const isAreaScheduleDropdownOpen = ref(false);
     const isAreaScheduleDetailVisible = ref(false);
+    const isAreaManagerDropdownOpen = ref(false);
+    const areaManagerSearch = ref('');
+    const isAreaParentDropdownOpen = ref(false);
+    const orgChartCompany = ref(null);
     const TOLERANCE_PRESETS = [0, 5, 10, 15, 20, 30];
 
     const form = ref({
@@ -376,6 +384,8 @@ export default {
       codigo: '',
       nombre: '',
       responsable: '',
+      responsable_empleado_id: null,
+      area_padre_id: null,
       turno: 'Matutino',
       horario_id: null,
       horario: '08:00 - 17:00',
@@ -384,6 +394,101 @@ export default {
       prefijo_id: '',
       ubicacion: 'Sucursal Activa'
     });
+
+    function openOrgChart(comp) {
+      orgChartCompany.value = comp || activeCompany.value || null;
+    }
+
+    function closeOrgChart() {
+      orgChartCompany.value = null;
+    }
+
+    function handleOrgChartUpdated() {
+      emit('refresh');
+    }
+
+    const selectedAreaManager = computed(() => {
+      if (!form.value.responsable_empleado_id) return null;
+      return (props.companyEmployees || []).find(
+        e => Number(e.id) === Number(form.value.responsable_empleado_id)
+      ) || null;
+    });
+
+    const filteredAreaManagerCandidates = computed(() => {
+      const list = props.companyEmployees || [];
+      const q = areaManagerSearch.value.trim().toLowerCase();
+      if (!q) return list;
+      return list.filter(e =>
+        String(e.nombre || '').toLowerCase().includes(q) ||
+        String(e.puesto || '').toLowerCase().includes(q) ||
+        String(e.codigo_empleado || '').toLowerCase().includes(q)
+      );
+    });
+
+    const availableParentAreas = computed(() => {
+      const list = (props.companyAreas && props.companyAreas.length) ? props.companyAreas : (props.areas || []);
+      const selfId = form.value.id ? Number(form.value.id) : null;
+      if (!selfId) return list;
+      const childrenMap = new Map();
+      for (const item of list) {
+        const pid = item.area_padre_id != null ? Number(item.area_padre_id) : null;
+        if (pid !== null) {
+          if (!childrenMap.has(pid)) childrenMap.set(pid, []);
+          childrenMap.get(pid).push(Number(item.id));
+        }
+      }
+      const forbidden = new Set([selfId]);
+      const queue = [selfId];
+      while (queue.length) {
+        const curr = queue.shift();
+        for (const chId of (childrenMap.get(curr) || [])) {
+          if (!forbidden.has(chId)) {
+            forbidden.add(chId);
+            queue.push(chId);
+          }
+        }
+      }
+      return list.filter(item => !forbidden.has(Number(item.id)));
+    });
+
+    const selectedAreaParent = computed(() => {
+      if (!form.value.area_padre_id) return null;
+      const list = (props.companyAreas && props.companyAreas.length) ? props.companyAreas : (props.areas || []);
+      return list.find(a => Number(a.id) === Number(form.value.area_padre_id)) || null;
+    });
+
+    function toggleAreaManagerDropdown(event) {
+      if (event) event.stopPropagation();
+      isAreaScheduleDropdownOpen.value = false;
+      isAreaParentDropdownOpen.value = false;
+      isAreaManagerDropdownOpen.value = !isAreaManagerDropdownOpen.value;
+      if (isAreaManagerDropdownOpen.value) areaManagerSearch.value = '';
+    }
+
+    function selectAreaManager(emp, event) {
+      if (event) event.stopPropagation();
+      if (emp) {
+        form.value.responsable_empleado_id = Number(emp.id);
+        form.value.responsable = emp.nombre || '';
+      } else {
+        form.value.responsable_empleado_id = null;
+        form.value.responsable = 'Por asignar';
+      }
+      isAreaManagerDropdownOpen.value = false;
+    }
+
+    function toggleAreaParentDropdown(event) {
+      if (event) event.stopPropagation();
+      isAreaScheduleDropdownOpen.value = false;
+      isAreaManagerDropdownOpen.value = false;
+      isAreaParentDropdownOpen.value = !isAreaParentDropdownOpen.value;
+    }
+
+    function selectAreaParent(area, event) {
+      if (event) event.stopPropagation();
+      form.value.area_padre_id = area ? Number(area.id) : null;
+      isAreaParentDropdownOpen.value = false;
+    }
 
     const defaultBranchScheduleId = computed(() => {
       const list = props.schedules || [];
@@ -411,6 +516,8 @@ export default {
 
     function toggleAreaScheduleDropdown(event) {
       if (event) event.stopPropagation();
+      isAreaManagerDropdownOpen.value = false;
+      isAreaParentDropdownOpen.value = false;
       isAreaScheduleDropdownOpen.value = !isAreaScheduleDropdownOpen.value;
     }
 
@@ -430,10 +537,17 @@ export default {
     }
 
     function handleGlobalClickAreaDropdown(e) {
-      if (!isAreaScheduleDropdownOpen.value) return;
-      const inside = e.target.closest && e.target.closest('[data-area-schedule-dropdown]');
-      if (!inside) {
-        isAreaScheduleDropdownOpen.value = false;
+      if (isAreaScheduleDropdownOpen.value) {
+        const insideSched = e.target.closest && e.target.closest('[data-area-schedule-dropdown]');
+        if (!insideSched) isAreaScheduleDropdownOpen.value = false;
+      }
+      if (isAreaManagerDropdownOpen.value) {
+        const insideMgr = e.target.closest && e.target.closest('[data-area-manager-dropdown]');
+        if (!insideMgr) isAreaManagerDropdownOpen.value = false;
+      }
+      if (isAreaParentDropdownOpen.value) {
+        const insideParent = e.target.closest && e.target.closest('[data-area-parent-dropdown]');
+        if (!insideParent) isAreaParentDropdownOpen.value = false;
       }
     }
 
@@ -720,6 +834,8 @@ export default {
     function openNewArea() {
       activeSection.value = 'areas';
       isAreaScheduleDropdownOpen.value = false;
+      isAreaManagerDropdownOpen.value = false;
+      isAreaParentDropdownOpen.value = false;
       const defSched = (props.schedules || []).find(s => Number(s.id) === Number(defaultBranchScheduleId.value)) || (props.schedules || [])[0] || null;
       const fallbackBranch = (activeCompany.value?.sucursales || [])[0] || null;
       form.value = {
@@ -728,6 +844,8 @@ export default {
         codigo: `AREA-0${props.areas.length + 1}`,
         nombre: '',
         responsable: '',
+        responsable_empleado_id: null,
+        area_padre_id: null,
         turno: defSched?.nombre || 'Matutino',
         horario_id: defSched ? Number(defSched.id) : defaultBranchScheduleId.value,
         horario: '08:00 - 17:00',
@@ -741,12 +859,16 @@ export default {
 
     function editArea(a) {
       isAreaScheduleDropdownOpen.value = false;
+      isAreaManagerDropdownOpen.value = false;
+      isAreaParentDropdownOpen.value = false;
       const hasLinked = a.horario_id && (props.schedules || []).some(s => Number(s.id) === Number(a.horario_id));
       const targetSchedId = hasLinked ? Number(a.horario_id) : defaultBranchScheduleId.value;
       const linkedSched = (props.schedules || []).find(s => Number(s.id) === Number(targetSchedId)) || null;
       const quickHorario = (a.hora_entrada && a.hora_salida) ? `${a.hora_entrada} - ${a.hora_salida}` : '08:00 - 17:00';
       form.value = {
         ...a,
+        responsable_empleado_id: a.responsable_empleado_id ?? null,
+        area_padre_id: a.area_padre_id ?? null,
         turno: linkedSched?.nombre || a.turno || 'Matutino',
         horario_id: targetSchedId,
         horario: (a.horario && !String(a.horario).startsWith('Mixto')) ? a.horario : quickHorario,
@@ -881,6 +1003,21 @@ export default {
       isReapplyingRules,
       isAreaScheduleDropdownOpen,
       isAreaScheduleDetailVisible,
+      isAreaManagerDropdownOpen,
+      areaManagerSearch,
+      isAreaParentDropdownOpen,
+      orgChartCompany,
+      openOrgChart,
+      closeOrgChart,
+      handleOrgChartUpdated,
+      selectedAreaManager,
+      filteredAreaManagerCandidates,
+      availableParentAreas,
+      selectedAreaParent,
+      toggleAreaManagerDropdown,
+      selectAreaManager,
+      toggleAreaParentDropdown,
+      selectAreaParent,
       toggleAreaScheduleDropdown,
       toggleAreaScheduleDetail,
       selectAreaSchedule,
@@ -969,6 +1106,7 @@ export default {
         @submit-join-company="submitJoinCompany"
         @remove-member="removeMember"
         @submit-create-company="submitCreateCompany"
+        @open-org-chart="openOrgChart"
       />
 
       <ViewAreasMobile
@@ -1023,6 +1161,7 @@ export default {
         @submit-join-company="submitJoinCompany"
         @remove-member="removeMember"
         @submit-create-company="submitCreateCompany"
+        @open-org-chart="openOrgChart"
       />
 
       <!-- MODAL UNIFICADO: CREACIÓN DE ÁREA <-> CREACIÓN DE HORARIO -->
@@ -1066,22 +1205,162 @@ export default {
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
-            <div>
-              <label class="block font-bold text-charcoal-800 mb-1.5">Jefe / Responsable</label>
-              <input
-                v-model="form.responsable"
-                type="text"
-                placeholder="Nombre del responsable"
-                class="w-full h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            <!-- Selector de Jefe / Responsable desde el catálogo de empleados -->
+            <div class="relative" data-area-manager-dropdown>
+              <label class="block font-bold text-charcoal-800 mb-1.5">Jefe / Responsable del Área</label>
+              <button
+                type="button"
+                @click="toggleAreaManagerDropdown($event)"
+                class="w-full h-11 sm:h-10 px-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2"
+                :class="isAreaManagerDropdownOpen
+                  ? 'bg-charcoal-50 border-charcoal-900 ring-2 ring-charcoal-900/10'
+                  : 'bg-white hover:bg-charcoal-50 border-charcoal-200 hover:border-charcoal-300'">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span
+                    v-if="selectedAreaManager"
+                    class="w-6 h-6 rounded-full bg-[#18181B] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                    {{ getMemberInitials(selectedAreaManager.nombre) }}
+                  </span>
+                  <span v-else class="w-4 flex items-center justify-center shrink-0">
+                    <i class="ph ph-user-circle text-base text-charcoal-400"></i>
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <span class="font-bold text-charcoal-900 truncate block">
+                      {{ selectedAreaManager ? selectedAreaManager.nombre : (form.responsable && form.responsable !== 'Por asignar' ? form.responsable : 'Sin jefe asignado') }}
+                    </span>
+                    <span v-if="selectedAreaManager" class="text-[10px] text-charcoal-500 truncate block">
+                      {{ selectedAreaManager.puesto }} · <span class="mono-code">{{ selectedAreaManager.codigo_empleado }}</span>
+                    </span>
+                  </div>
+                </div>
+                <i
+                  class="ph ph-caret-down text-xs text-charcoal-400 transition-transform duration-200 shrink-0"
+                  :class="{ 'rotate-180 text-charcoal-900': isAreaManagerDropdownOpen }"></i>
+              </button>
+
+              <div
+                v-if="isAreaManagerDropdownOpen"
+                @click.stop
+                class="absolute left-0 right-0 top-full mt-1.5 bg-white rounded-2xl border border-charcoal-200 shadow-2xl overflow-hidden z-50 flex flex-col max-w-full">
+                <div class="p-2 border-b border-charcoal-100 bg-offwhite">
+                  <div class="relative">
+                    <i class="ph ph-magnifying-glass text-xs text-charcoal-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                    <input
+                      v-model="areaManagerSearch"
+                      type="text"
+                      placeholder="Buscar empleado, puesto o ID..."
+                      class="w-full h-8 pl-7 pr-2.5 rounded-lg border border-charcoal-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
+                  </div>
+                </div>
+                <div class="p-1.5 max-h-52 overflow-y-auto space-y-1">
+                  <button
+                    type="button"
+                    @click="selectAreaManager(null, $event)"
+                    class="w-full text-left px-3 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
+                    :class="!form.responsable_empleado_id ? 'bg-[#18181B] text-white' : 'hover:bg-charcoal-50 text-charcoal-700'">
+                    <span class="font-semibold text-xs">Sin jefe asignado</span>
+                    <i v-if="!form.responsable_empleado_id" class="ph ph-check text-sm text-white shrink-0"></i>
+                  </button>
+
+                  <button
+                    v-for="emp in filteredAreaManagerCandidates"
+                    :key="'area-mgr-' + emp.id"
+                    type="button"
+                    @click="selectAreaManager(emp, $event)"
+                    class="w-full text-left px-3 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
+                    :class="Number(form.responsable_empleado_id) === Number(emp.id)
+                      ? 'bg-[#18181B] text-white'
+                      : 'hover:bg-charcoal-50 text-charcoal-800'">
+                    <div class="min-w-0 flex-1">
+                      <div class="font-bold text-xs truncate">{{ emp.nombre }}</div>
+                      <div
+                        class="text-[10px] truncate mt-0.5"
+                        :class="Number(form.responsable_empleado_id) === Number(emp.id) ? 'text-white/75' : 'text-charcoal-500'">
+                        {{ emp.puesto || 'Colaborador' }} · <span class="mono-code">{{ emp.codigo_empleado }}</span>
+                      </div>
+                    </div>
+                    <i
+                      v-if="Number(form.responsable_empleado_id) === Number(emp.id)"
+                      class="ph ph-check text-sm text-white shrink-0"></i>
+                  </button>
+
+                  <div v-if="!filteredAreaManagerCandidates.length" class="px-3 py-3 text-center text-[11px] text-charcoal-400">
+                    No se encontraron empleados con ese criterio.
+                  </div>
+                </div>
+              </div>
             </div>
-            <div>
-              <label class="block font-bold text-charcoal-800 mb-1.5">Ubicación / Sede</label>
-              <input
-                v-model="form.ubicacion"
-                type="text"
-                placeholder="Ej: Sucursal Matriz"
-                class="w-full h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+
+            <!-- Selector de Área Superior (Opcional) -->
+            <div class="relative" data-area-parent-dropdown>
+              <label class="block font-bold text-charcoal-800 mb-1.5">Depende de / Área superior (Opcional)</label>
+              <button
+                type="button"
+                @click="toggleAreaParentDropdown($event)"
+                class="w-full h-11 sm:h-10 px-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2"
+                :class="isAreaParentDropdownOpen
+                  ? 'bg-charcoal-50 border-charcoal-900 ring-2 ring-charcoal-900/10'
+                  : 'bg-white hover:bg-charcoal-50 border-charcoal-200 hover:border-charcoal-300'">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="w-4 flex items-center justify-center shrink-0">
+                    <i class="ph ph-git-branch text-sm text-charcoal-400"></i>
+                  </span>
+                  <span class="font-bold text-charcoal-900 truncate">
+                    {{ selectedAreaParent ? selectedAreaParent.nombre : 'Ninguna (Nivel raíz / Dirección)' }}
+                  </span>
+                </div>
+                <i
+                  class="ph ph-caret-down text-xs text-charcoal-400 transition-transform duration-200 shrink-0"
+                  :class="{ 'rotate-180 text-charcoal-900': isAreaParentDropdownOpen }"></i>
+              </button>
+
+              <div
+                v-if="isAreaParentDropdownOpen"
+                @click.stop
+                class="absolute left-0 right-0 top-full mt-1.5 bg-white rounded-2xl border border-charcoal-200 shadow-2xl overflow-hidden z-50 flex flex-col max-w-full">
+                <div class="p-1.5 max-h-56 overflow-y-auto space-y-1">
+                  <button
+                    type="button"
+                    @click="selectAreaParent(null, $event)"
+                    class="w-full text-left px-3 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
+                    :class="!form.area_padre_id ? 'bg-[#18181B] text-white' : 'hover:bg-charcoal-50 text-charcoal-800'">
+                    <span class="font-bold text-xs">Ninguna (Nivel raíz / Dirección)</span>
+                    <i v-if="!form.area_padre_id" class="ph ph-check text-sm text-white shrink-0"></i>
+                  </button>
+
+                  <button
+                    v-for="pa in availableParentAreas"
+                    :key="'area-parent-' + pa.id"
+                    type="button"
+                    @click="selectAreaParent(pa, $event)"
+                    class="w-full text-left px-3 py-2 rounded-xl transition-all cursor-pointer flex items-center justify-between gap-2"
+                    :class="Number(form.area_padre_id) === Number(pa.id)
+                      ? 'bg-[#18181B] text-white'
+                      : 'hover:bg-charcoal-50 text-charcoal-800'">
+                    <div class="min-w-0 flex-1">
+                      <div class="font-bold text-xs truncate">{{ pa.nombre }}</div>
+                      <div
+                        class="text-[10px] mono-code truncate mt-0.5"
+                        :class="Number(form.area_padre_id) === Number(pa.id) ? 'text-white/75' : 'text-charcoal-500'">
+                        {{ pa.codigo }}{{ pa.sucursal_nombre ? ' · ' + pa.sucursal_nombre : '' }}
+                      </div>
+                    </div>
+                    <i
+                      v-if="Number(form.area_padre_id) === Number(pa.id)"
+                      class="ph ph-check text-sm text-white shrink-0"></i>
+                  </button>
+                </div>
+              </div>
             </div>
+          </div>
+
+          <div>
+            <label class="block font-bold text-charcoal-800 mb-1.5">Ubicación / Sede</label>
+            <input
+              v-model="form.ubicacion"
+              type="text"
+              placeholder="Ej: Sucursal Matriz"
+              class="w-full h-11 sm:h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white focus:outline-none focus:ring-2 focus:ring-charcoal-900">
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 items-start">
@@ -1467,6 +1746,15 @@ export default {
 
         </div>
       </ModalBase>
+
+      <!-- MODAL DE ORGANIGRAMA POR EMPRESA -->
+      <ModalOrgChart
+        v-if="orgChartCompany"
+        :company="orgChartCompany"
+        @close="closeOrgChart"
+        @updated="handleOrgChartUpdated"
+        @toast="(msg, type) => $emit('toast', msg, type)"
+      />
 
     </div>
   `

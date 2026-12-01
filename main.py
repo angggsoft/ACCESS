@@ -1003,6 +1003,21 @@ async def api_remove_company_member(
     }
 
 
+@app.get("/api/companies/{empresa_id}/org-chart")
+async def api_get_company_org_chart(
+    empresa_id: int,
+    sucursal_id: Optional[int] = None,
+    user: Dict[str, Any] = Depends(require_rh_active)
+):
+    if not db.user_has_company_access(user["id"], empresa_id):
+        raise HTTPException(status_code=403, detail="No tienes acceso a esta empresa.")
+    scoped_branch = sucursal_id if (sucursal_id is not None and sucursal_id > 0) else None
+    org_chart = db.get_company_org_chart(empresa_id, sucursal_id=scoped_branch)
+    if not org_chart:
+        raise HTTPException(status_code=404, detail="Empresa no encontrada.")
+    return {"status": "success", "org_chart": org_chart}
+
+
 @app.post("/api/branches")
 async def api_create_branch(
     payload: Dict[str, Any] = Body(...),
@@ -1463,6 +1478,49 @@ def _enrich_area(
 
     d["prefijo_id"] = (d.get("prefijo_id") or "").strip()
     d["reloj_asignado"] = d.get("ubicacion") or "Sucursal Activa"
+    emp_ctx_id = int(d.get("empresa_id") or 1)
+
+    raw_mgr_id = d.get("responsable_empleado_id")
+    mgr_id = int(raw_mgr_id) if raw_mgr_id is not None and str(raw_mgr_id).strip() != "" else None
+    d["responsable_empleado_id"] = mgr_id
+    d["responsable_empleado"] = None
+    if mgr_id is not None:
+        mgr_row = conn.execute(
+            """
+            SELECT id, codigo_empleado, nombre, puesto, sucursal_id, estado
+            FROM empleados
+            WHERE id = ? AND empresa_id = ?
+            """,
+            (mgr_id, emp_ctx_id)
+        ).fetchone()
+        if mgr_row:
+            d["responsable_empleado"] = {
+                "id": int(mgr_row["id"]),
+                "codigo_empleado": (mgr_row["codigo_empleado"] or "").strip(),
+                "nombre": (mgr_row["nombre"] or "").strip(),
+                "puesto": (mgr_row["puesto"] or "Colaborador").strip() or "Colaborador",
+                "sucursal_id": int(mgr_row["sucursal_id"] or 1),
+                "estado": (mgr_row["estado"] or "ACTIVO").strip().upper()
+            }
+            if not (d.get("responsable") or "").strip() or (d.get("responsable") or "").strip().lower() == "por asignar":
+                d["responsable"] = d["responsable_empleado"]["nombre"]
+        else:
+            d["responsable_empleado_id"] = None
+
+    raw_parent_id = d.get("area_padre_id")
+    parent_id = int(raw_parent_id) if raw_parent_id is not None and str(raw_parent_id).strip() != "" else None
+    d["area_padre_id"] = parent_id
+    d["area_padre_nombre"] = ""
+    if parent_id is not None:
+        parent_row = conn.execute(
+            "SELECT id, nombre, codigo FROM areas WHERE id = ? AND empresa_id = ?",
+            (parent_id, emp_ctx_id)
+        ).fetchone()
+        if parent_row:
+            d["area_padre_nombre"] = (parent_row["nombre"] or "").strip()
+        else:
+            d["area_padre_id"] = None
+
     cnt = conn.execute(
         "SELECT COUNT(*) as cnt FROM empleados WHERE empresa_id = ? AND sucursal_id = ? AND area_nombre = ?",
         (d.get("empresa_id", 1), d.get("sucursal_id", 1), d.get("nombre", ""))
@@ -2154,6 +2212,10 @@ async def api_create_or_update_employee(
                     tiene_huella = COALESCE(?, tiene_huella), tiene_rostro = COALESCE(?, tiene_rostro)
                 WHERE id = ?
             """, (target_suc_id, nombre, codigo_contpaqi, area_nombre, puesto, turno, new_horario_id, pin, tiene_huella, tiene_rostro, existing["id"]))
+            cur.execute("""
+                UPDATE areas SET responsable = ?
+                WHERE empresa_id = ? AND responsable_empleado_id = ?
+            """, (nombre, emp_id, existing["id"]))
         else:
             cur.execute("""
                 INSERT INTO empleados (
@@ -2386,10 +2448,19 @@ async def api_delete_employee(
     conn = db.get_conn()
     cur = conn.cursor()
     row = cur.execute(
-        "SELECT horario_id FROM empleados WHERE empresa_id = ? AND codigo_empleado = ?",
+        "SELECT id, horario_id FROM empleados WHERE empresa_id = ? AND codigo_empleado = ?",
         (emp_id, str(emp_no))
     ).fetchone()
     old_hid = row["horario_id"] if row and "horario_id" in row.keys() else None
+    if row:
+        cur.execute(
+            """
+            UPDATE areas
+            SET responsable_empleado_id = NULL, responsable = 'Por asignar'
+            WHERE empresa_id = ? AND responsable_empleado_id = ?
+            """,
+            (emp_id, int(row["id"]))
+        )
     cur.execute(
         "DELETE FROM empleados WHERE empresa_id = ? AND codigo_empleado = ?",
         (emp_id, str(emp_no))
@@ -2517,6 +2588,16 @@ async def api_get_areas(
     return {"status": "success", "areas": areas}
 
 
+def _parse_optional_int_id(raw_val: Any, label: str) -> Optional[int]:
+    if raw_val in (None, "", "null", "None"):
+        return None
+    try:
+        parsed = int(raw_val)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail=f"{label} inválido.")
+    return parsed if parsed > 0 else None
+
+
 @app.post("/api/areas")
 async def api_create_area(
     payload: Dict[str, Any] = Body(...),
@@ -2530,6 +2611,8 @@ async def api_create_area(
     codigo = (payload.get("codigo") or "").strip().upper() or f"AREA-{os.urandom(2).hex().upper()}"
     nombre = (payload.get("nombre") or "").strip()
     responsable = (payload.get("responsable") or "Por asignar").strip()
+    responsable_empleado_id = _parse_optional_int_id(payload.get("responsable_empleado_id"), "ID de jefe de área")
+    area_padre_id = _parse_optional_int_id(payload.get("area_padre_id"), "ID de área superior")
     turno = (payload.get("turno") or "Matutino").strip()
     prefijo_id = str(payload.get("prefijo_id") or "").strip()
     ubicacion = (payload.get("reloj_asignado") or payload.get("ubicacion") or "Sucursal Activa").strip()
@@ -2548,6 +2631,24 @@ async def api_create_area(
             ).fetchone()
             if not old_row:
                 raise HTTPException(status_code=404, detail="Área no encontrada.")
+
+        if responsable_empleado_id is not None:
+            mgr_row = cur.execute(
+                "SELECT id, nombre FROM empleados WHERE id = ? AND empresa_id = ?",
+                (responsable_empleado_id, emp_id)
+            ).fetchone()
+            if not mgr_row:
+                raise HTTPException(status_code=400, detail="El jefe seleccionado no pertenece a esta empresa.")
+            responsable = (mgr_row["nombre"] or "").strip() or "Por asignar"
+
+        ok_parent, parent_err = db.validate_area_parent(
+            conn,
+            emp_id,
+            int(area_id) if area_id else None,
+            area_padre_id
+        )
+        if not ok_parent:
+            raise HTTPException(status_code=400, detail=parent_err)
 
         raw_hid = payload.get("horario_id")
         has_inline_schedule = bool(
@@ -2632,9 +2733,9 @@ async def api_create_area(
         if area_id and old_row:
             cur.execute("""
                 UPDATE areas
-                SET codigo = ?, nombre = ?, responsable = ?, turno = ?, horario = ?, tolerancia_min = ?, dias_laborales = ?, prefijo_id = ?, horario_id = ?, ubicacion = ?
+                SET codigo = ?, nombre = ?, responsable = ?, responsable_empleado_id = ?, area_padre_id = ?, turno = ?, horario = ?, tolerancia_min = ?, dias_laborales = ?, prefijo_id = ?, horario_id = ?, ubicacion = ?
                 WHERE id = ? AND empresa_id = ?
-            """, (codigo, nombre, responsable, turno, horario, tolerancia_min, dias_laborales, prefijo_id, horario_id, ubicacion, int(area_id), emp_id))
+            """, (codigo, nombre, responsable, responsable_empleado_id, area_padre_id, turno, horario, tolerancia_min, dias_laborales, prefijo_id, horario_id, ubicacion, int(area_id), emp_id))
 
             old_nombre = (old_row["nombre"] or "").strip()
             target_suc = old_row["sucursal_id"] or suc_id
@@ -2657,9 +2758,9 @@ async def api_create_area(
                 """, (nombre, emp_id, target_suc, old_nombre))
         else:
             cur.execute("""
-                INSERT INTO areas (empresa_id, sucursal_id, codigo, nombre, responsable, turno, horario, tolerancia_min, dias_laborales, prefijo_id, horario_id, ubicacion)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (emp_id, suc_id, codigo, nombre, responsable, turno, horario, tolerancia_min, dias_laborales, prefijo_id, horario_id, ubicacion))
+                INSERT INTO areas (empresa_id, sucursal_id, codigo, nombre, responsable, responsable_empleado_id, area_padre_id, turno, horario, tolerancia_min, dias_laborales, prefijo_id, horario_id, ubicacion)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (emp_id, suc_id, codigo, nombre, responsable, responsable_empleado_id, area_padre_id, turno, horario, tolerancia_min, dias_laborales, prefijo_id, horario_id, ubicacion))
         conn.commit()
     except HTTPException:
         conn._conn.rollback()
@@ -2670,6 +2771,74 @@ async def api_create_area(
     finally:
         conn.close()
     return {"ok": True, "status": "success", "message": f"Área '{nombre}' guardada correctamente."}
+
+
+@app.patch("/api/areas/{area_id}/hierarchy")
+async def api_update_area_hierarchy(
+    area_id: int,
+    payload: Dict[str, Any] = Body(...),
+    user: Dict[str, Any] = Depends(require_rh_active)
+):
+    conn = db.get_conn()
+    try:
+        area_row = conn.execute(
+            "SELECT id, empresa_id, nombre, responsable, responsable_empleado_id, area_padre_id FROM areas WHERE id = ?",
+            (int(area_id),)
+        ).fetchone()
+        if not area_row:
+            raise HTTPException(status_code=404, detail="Área no encontrada.")
+        emp_id = int(area_row["empresa_id"] or 1)
+        if not db.user_has_company_access(user["id"], emp_id):
+            raise HTTPException(status_code=403, detail="Sin permiso para editar esta área.")
+
+        responsable = area_row["responsable"] or "Por asignar"
+        responsable_empleado_id = area_row["responsable_empleado_id"]
+        if "responsable_empleado_id" in payload:
+            responsable_empleado_id = _parse_optional_int_id(
+                payload.get("responsable_empleado_id"),
+                "ID de jefe de área"
+            )
+            if responsable_empleado_id is not None:
+                mgr_row = conn.execute(
+                    "SELECT id, nombre FROM empleados WHERE id = ? AND empresa_id = ?",
+                    (responsable_empleado_id, emp_id)
+                ).fetchone()
+                if not mgr_row:
+                    raise HTTPException(status_code=400, detail="El jefe seleccionado no pertenece a esta empresa.")
+                responsable = (mgr_row["nombre"] or "").strip() or "Por asignar"
+            else:
+                responsable = "Por asignar"
+
+        area_padre_id = area_row["area_padre_id"]
+        if "area_padre_id" in payload:
+            area_padre_id = _parse_optional_int_id(payload.get("area_padre_id"), "ID de área superior")
+            ok_parent, parent_err = db.validate_area_parent(conn, emp_id, int(area_id), area_padre_id)
+            if not ok_parent:
+                raise HTTPException(status_code=400, detail=parent_err)
+
+        conn.execute(
+            """
+            UPDATE areas
+            SET responsable = ?, responsable_empleado_id = ?, area_padre_id = ?
+            WHERE id = ? AND empresa_id = ?
+            """,
+            (responsable, responsable_empleado_id, area_padre_id, int(area_id), emp_id)
+        )
+        conn.commit()
+    except HTTPException:
+        conn._conn.rollback()
+        raise
+    except Exception:
+        conn._conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    return {
+        "ok": True,
+        "status": "success",
+        "message": "Jerarquía del área actualizada."
+    }
 
 
 @app.post("/api/areas/reapply-rules")
@@ -2710,6 +2879,10 @@ async def api_delete_area(
     if not area_row or not db.user_has_company_access(user["id"], area_row["empresa_id"]):
         conn.close()
         raise HTTPException(status_code=403, detail="Sin permiso para eliminar esta área.")
+    conn.execute(
+        "UPDATE areas SET area_padre_id = NULL WHERE empresa_id = ? AND area_padre_id = ?",
+        (int(area_row["empresa_id"]), int(area_id))
+    )
     conn.execute("DELETE FROM areas WHERE id = ?", (area_id,))
     conn.commit()
     conn.close()

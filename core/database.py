@@ -1460,6 +1460,8 @@ def init_db():
             codigo TEXT,
             nombre TEXT NOT NULL,
             responsable TEXT,
+            responsable_empleado_id INTEGER DEFAULT NULL,
+            area_padre_id INTEGER DEFAULT NULL,
             turno TEXT,
             horario TEXT,
             tolerancia_min INTEGER DEFAULT 10,
@@ -1474,6 +1476,8 @@ def init_db():
     _ensure_column(conn, "areas", "dias_laborales", "TEXT DEFAULT '1,2,3,4,5'")
     _ensure_column(conn, "areas", "prefijo_id", "TEXT DEFAULT ''")
     _ensure_column(conn, "areas", "horario_id", "INTEGER DEFAULT NULL")
+    _ensure_column(conn, "areas", "responsable_empleado_id", "INTEGER DEFAULT NULL")
+    _ensure_column(conn, "areas", "area_padre_id", "INTEGER DEFAULT NULL")
     cur.execute("UPDATE areas SET dias_laborales = '1,2,3,4,5' WHERE dias_laborales IS NULL OR dias_laborales = ''")
     cur.execute("UPDATE areas SET prefijo_id = '' WHERE prefijo_id IS NULL")
 
@@ -1488,6 +1492,8 @@ def init_db():
                     codigo TEXT,
                     nombre TEXT NOT NULL,
                     responsable TEXT,
+                    responsable_empleado_id INTEGER DEFAULT NULL,
+                    area_padre_id INTEGER DEFAULT NULL,
                     turno TEXT,
                     horario TEXT,
                     tolerancia_min INTEGER DEFAULT 10,
@@ -1499,8 +1505,8 @@ def init_db():
                 );
             """)
             cur.execute("""
-                INSERT INTO areas_mig (id, empresa_id, sucursal_id, codigo, nombre, responsable, turno, horario, tolerancia_min, dias_laborales, prefijo_id, horario_id, ubicacion, activo)
-                SELECT id, COALESCE(empresa_id, 1), COALESCE(sucursal_id, 1), codigo, nombre, responsable, turno, horario, COALESCE(tolerancia_min, 10), COALESCE(dias_laborales, '1,2,3,4,5'), COALESCE(prefijo_id, ''), horario_id, ubicacion, COALESCE(activo, 1)
+                INSERT INTO areas_mig (id, empresa_id, sucursal_id, codigo, nombre, responsable, responsable_empleado_id, area_padre_id, turno, horario, tolerancia_min, dias_laborales, prefijo_id, horario_id, ubicacion, activo)
+                SELECT id, COALESCE(empresa_id, 1), COALESCE(sucursal_id, 1), codigo, nombre, responsable, responsable_empleado_id, area_padre_id, turno, horario, COALESCE(tolerancia_min, 10), COALESCE(dias_laborales, '1,2,3,4,5'), COALESCE(prefijo_id, ''), horario_id, ubicacion, COALESCE(activo, 1)
                 FROM areas
             """)
             cur.execute("DROP TABLE areas")
@@ -1718,6 +1724,37 @@ def init_db():
         CREATE UNIQUE INDEX IF NOT EXISTS ux_empleados_empresa_codigo
         ON empleados(empresa_id, codigo_empleado)
     """)
+
+    # Backfill idempotente de responsable_empleado_id en áreas cuando el nombre coincide inequívocamente
+    areas_pending_mgr = cur.execute(
+        "SELECT id, empresa_id, sucursal_id, responsable FROM areas WHERE responsable_empleado_id IS NULL"
+    ).fetchall()
+    for a_row in areas_pending_mgr:
+        raw_resp = (a_row["responsable"] or "").strip()
+        if not raw_resp or raw_resp.lower() in ("por asignar", "sin asignar", "-"):
+            continue
+        emp_id_ctx = int(a_row["empresa_id"] or 1)
+        suc_id_ctx = int(a_row["sucursal_id"] or 1)
+        matched = cur.execute(
+            """
+            SELECT id, sucursal_id FROM empleados
+            WHERE empresa_id = ? AND LOWER(TRIM(nombre)) = LOWER(TRIM(?))
+            """,
+            (emp_id_ctx, raw_resp)
+        ).fetchall()
+        if not matched:
+            continue
+        branch_matches = [m for m in matched if int(m["sucursal_id"] or 1) == suc_id_ctx]
+        target_emp = None
+        if len(branch_matches) == 1:
+            target_emp = branch_matches[0]
+        elif len(matched) == 1:
+            target_emp = matched[0]
+        if target_emp:
+            cur.execute(
+                "UPDATE areas SET responsable_empleado_id = ? WHERE id = ?",
+                (int(target_emp["id"]), int(a_row["id"]))
+            )
 
     # 11. Tabla de Settings y Correo SMTP
     cur.execute("""
@@ -6393,3 +6430,286 @@ def generate_contpaqi_txt(
     if not lines:
         return ""
     return "\r\n".join(lines) + "\r\n"
+
+
+# ==========================================
+# ORGANIGRAMA JERÁRQUICO POR EMPRESA
+# ==========================================
+
+def validate_area_parent(
+    conn: DualConnection,
+    empresa_id: int,
+    area_id: Optional[int],
+    candidate_parent_id: Optional[int]
+) -> Tuple[bool, str]:
+    """
+    Valida que el área superior pertenezca a la misma empresa y no genere ciclos jerárquicos.
+    """
+    if candidate_parent_id is None:
+        return True, ""
+
+    parent_int = int(candidate_parent_id)
+    if area_id is not None and parent_int == int(area_id):
+        return False, "Un área no puede depender de sí misma."
+
+    rows = conn.execute(
+        "SELECT id, area_padre_id FROM areas WHERE empresa_id = ?",
+        (int(empresa_id),)
+    ).fetchall()
+    parent_map: Dict[int, Optional[int]] = {
+        int(r["id"]): (int(r["area_padre_id"]) if r["area_padre_id"] is not None else None)
+        for r in rows
+    }
+    if parent_int not in parent_map:
+        return False, "El área superior seleccionada no pertenece a esta empresa."
+
+    if area_id is not None:
+        target_id = int(area_id)
+        visited = set()
+        curr: Optional[int] = parent_int
+        while curr is not None:
+            if curr == target_id:
+                return False, "La jerarquía seleccionada crearía una referencia circular."
+            if curr in visited:
+                break
+            visited.add(curr)
+            curr = parent_map.get(curr)
+
+    return True, ""
+
+
+def get_company_org_chart(empresa_id: int, sucursal_id: Optional[int] = None) -> Dict[str, Any]:
+    """
+    Construye el organigrama jerárquico de una empresa usando sus áreas,
+    el empleado designado como jefe de área (responsable_empleado_id),
+    la dependencia opcional entre áreas (area_padre_id) y los colaboradores asignados.
+    """
+    emp_id = int(empresa_id)
+    branch_filter = int(sucursal_id) if (sucursal_id is not None and int(sucursal_id) > 0) else None
+    conn = get_conn()
+    try:
+        comp_row = conn.execute(
+            "SELECT id, nombre, rfc, industria, codigo_invitacion FROM empresas WHERE id = ? AND COALESCE(activo, 1) = 1",
+            (emp_id,)
+        ).fetchone()
+        if not comp_row:
+            return {}
+
+        branch_rows = conn.execute(
+            """
+            SELECT id, nombre, codigo, ubicacion
+            FROM sucursales
+            WHERE empresa_id = ? AND COALESCE(activo, 1) = 1
+            ORDER BY id ASC
+            """,
+            (emp_id,)
+        ).fetchall()
+        branches_map: Dict[int, str] = {int(b["id"]): b["nombre"] for b in branch_rows}
+
+        all_emp_rows = conn.execute(
+            """
+            SELECT id, sucursal_id, codigo_empleado, nombre, area_nombre, puesto, estado
+            FROM empleados
+            WHERE empresa_id = ?
+            """,
+            (emp_id,)
+        ).fetchall()
+        all_emp_rows_sorted = sorted(all_emp_rows, key=lambda r: _natural_code_sort_key(r["codigo_empleado"]))
+
+        def _serialize_emp(r: Any) -> Dict[str, Any]:
+            sid = int(r["sucursal_id"] or 1)
+            return {
+                "id": int(r["id"]),
+                "codigo_empleado": (r["codigo_empleado"] or "").strip(),
+                "nombre": (r["nombre"] or "").strip(),
+                "puesto": (r["puesto"] or "Colaborador").strip() or "Colaborador",
+                "area_nombre": (r["area_nombre"] or "").strip(),
+                "sucursal_id": sid,
+                "sucursal_nombre": branches_map.get(sid, ""),
+                "estado": (r["estado"] or "ACTIVO").strip().upper()
+            }
+
+        employees_catalog = [_serialize_emp(r) for r in all_emp_rows_sorted]
+        all_company_employees_by_id: Dict[int, Dict[str, Any]] = {
+            e["id"]: e for e in employees_catalog
+        }
+
+        branch_emp_counts: Dict[int, int] = {}
+        for e in employees_catalog:
+            sid = int(e["sucursal_id"] or 1)
+            branch_emp_counts[sid] = branch_emp_counts.get(sid, 0) + 1
+
+        sucursales = [
+            {
+                "id": int(b["id"]),
+                "nombre": b["nombre"],
+                "codigo": b["codigo"] or "",
+                "ubicacion": b["ubicacion"] or "",
+                "empleados_count": branch_emp_counts.get(int(b["id"]), 0)
+            }
+            for b in branch_rows
+        ]
+
+        all_area_rows = conn.execute(
+            """
+            SELECT id, sucursal_id, codigo, nombre, responsable, responsable_empleado_id, area_padre_id, ubicacion, turno, horario
+            FROM areas
+            WHERE empresa_id = ? AND COALESCE(activo, 1) = 1
+            ORDER BY id ASC
+            """,
+            (emp_id,)
+        ).fetchall()
+
+        areas_flat = [
+            {
+                "id": int(a["id"]),
+                "nombre": (a["nombre"] or "").strip(),
+                "codigo": (a["codigo"] or "").strip(),
+                "sucursal_id": int(a["sucursal_id"] or 1),
+                "sucursal_nombre": branches_map.get(int(a["sucursal_id"] or 1), ""),
+                "area_padre_id": int(a["area_padre_id"]) if a["area_padre_id"] is not None else None,
+                "responsable_empleado_id": int(a["responsable_empleado_id"]) if a["responsable_empleado_id"] is not None else None,
+                "responsable": (a["responsable"] or "").strip()
+            }
+            for a in all_area_rows
+        ]
+
+        scoped_area_rows = [
+            a for a in all_area_rows
+            if branch_filter is None or int(a["sucursal_id"] or 1) == branch_filter
+        ]
+        scoped_employees = [
+            e for e in employees_catalog
+            if branch_filter is None or int(e["sucursal_id"] or 1) == branch_filter
+        ]
+
+        # Mapa de áreas en el scope para asignar colaboradores
+        nodes_by_id: Dict[int, Dict[str, Any]] = {}
+        area_key_map: Dict[Tuple[int, str], int] = {}
+        area_name_map: Dict[str, List[int]] = {}
+        manager_ids_in_scope = set()
+
+        for a in scoped_area_rows:
+            aid = int(a["id"])
+            sid = int(a["sucursal_id"] or 1)
+            aname = (a["nombre"] or "").strip()
+            mgr_id = int(a["responsable_empleado_id"]) if a["responsable_empleado_id"] is not None else None
+            jefe_obj = all_company_employees_by_id.get(mgr_id) if mgr_id is not None else None
+            if jefe_obj:
+                manager_ids_in_scope.add(jefe_obj["id"])
+
+            nodes_by_id[aid] = {
+                "id": aid,
+                "codigo": (a["codigo"] or "").strip(),
+                "nombre": aname,
+                "sucursal_id": sid,
+                "sucursal_nombre": branches_map.get(sid, ""),
+                "ubicacion": (a["ubicacion"] or "").strip(),
+                "turno": (a["turno"] or "").strip(),
+                "responsable": (jefe_obj["nombre"] if jefe_obj else (a["responsable"] or "").strip()),
+                "responsable_empleado_id": jefe_obj["id"] if jefe_obj else None,
+                "area_padre_id": int(a["area_padre_id"]) if a["area_padre_id"] is not None else None,
+                "jefe": jefe_obj,
+                "miembros": [],
+                "children": [],
+                "total_miembros_directos": 0,
+                "total_personas_area": 0,
+                "total_equipo_rama": 0
+            }
+
+            norm_name = aname.lower()
+            if norm_name:
+                area_key_map[(sid, norm_name)] = aid
+                area_name_map.setdefault(norm_name, []).append(aid)
+
+        assigned_emp_ids = set()
+        unassigned_employees: List[Dict[str, Any]] = []
+
+        for e in scoped_employees:
+            norm_emp_area = (e["area_nombre"] or "").strip().lower()
+            target_aid: Optional[int] = None
+            if norm_emp_area:
+                target_aid = area_key_map.get((int(e["sucursal_id"] or 1), norm_emp_area))
+                if target_aid is None:
+                    same_name_ids = area_name_map.get(norm_emp_area, [])
+                    if len(same_name_ids) == 1:
+                        target_aid = same_name_ids[0]
+
+            if target_aid is not None and target_aid in nodes_by_id:
+                assigned_emp_ids.add(e["id"])
+                jefe_of_area = nodes_by_id[target_aid]["jefe"]
+                if jefe_of_area and jefe_of_area["id"] == e["id"]:
+                    continue
+                nodes_by_id[target_aid]["miembros"].append(e)
+            elif e["id"] not in manager_ids_in_scope:
+                unassigned_employees.append(e)
+
+        for node in nodes_by_id.values():
+            node["miembros"].sort(
+                key=lambda m: (0 if m["estado"] == "ACTIVO" else 1, _natural_code_sort_key(m["codigo_empleado"]))
+            )
+
+        # Construir árbol evitando cualquier ciclo o nodo huérfano
+        def _creates_cycle(child_id: int, parent_id: int) -> bool:
+            curr: Optional[int] = parent_id
+            seen = {child_id}
+            while curr is not None:
+                if curr in seen:
+                    return True
+                seen.add(curr)
+                p_node = nodes_by_id.get(curr)
+                curr = p_node["area_padre_id"] if p_node else None
+            return False
+
+        roots: List[Dict[str, Any]] = []
+        for aid, node in nodes_by_id.items():
+            pid = node["area_padre_id"]
+            if pid is not None and pid in nodes_by_id and pid != aid and not _creates_cycle(aid, pid):
+                nodes_by_id[pid]["children"].append(node)
+            else:
+                roots.append(node)
+
+        def _compute_totals(node: Dict[str, Any]) -> set:
+            ids_in_branch = set()
+            if node["jefe"]:
+                ids_in_branch.add(node["jefe"]["id"])
+            for m in node["miembros"]:
+                ids_in_branch.add(m["id"])
+            for ch in node["children"]:
+                ids_in_branch.update(_compute_totals(ch))
+            node["total_miembros_directos"] = len(node["miembros"])
+            node["total_personas_area"] = len(node["miembros"]) + (1 if node["jefe"] else 0)
+            node["total_equipo_rama"] = len(ids_in_branch)
+            return ids_in_branch
+
+        for r_node in roots:
+            _compute_totals(r_node)
+
+        areas_con_jefe = sum(1 for n in nodes_by_id.values() if n["jefe"] is not None)
+        empleados_activos = sum(1 for e in scoped_employees if e["estado"] == "ACTIVO")
+
+        return {
+            "company": {
+                "id": int(comp_row["id"]),
+                "nombre": comp_row["nombre"],
+                "rfc": comp_row["rfc"] or "",
+                "industria": comp_row["industria"] or "General",
+                "codigo_invitacion": comp_row["codigo_invitacion"] or ""
+            },
+            "sucursales": sucursales,
+            "active_sucursal_id": branch_filter or 0,
+            "stats": {
+                "total_empleados": len(scoped_employees),
+                "empleados_activos": empleados_activos,
+                "total_areas": len(nodes_by_id),
+                "areas_con_jefe": areas_con_jefe,
+                "total_sucursales": len(sucursales),
+                "sin_area_count": len(unassigned_employees)
+            },
+            "employees_catalog": employees_catalog,
+            "areas_flat": areas_flat,
+            "tree": roots,
+            "unassigned_employees": unassigned_employees
+        }
+    finally:
+        conn.close()

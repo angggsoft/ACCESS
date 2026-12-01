@@ -55,7 +55,8 @@ export default {
     'copy-invite-credentials',
     'submit-join-company',
     'remove-member',
-    'submit-create-company'
+    'submit-create-company',
+    'open-org-chart'
   ],
   template: `
     <div class="w-full flex-1 flex flex-col space-y-6 animate-in fade-in duration-150 pb-8">
@@ -188,6 +189,12 @@ export default {
               </div>
 
               <div class="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  @click="$emit('open-org-chart', comp)"
+                  class="px-3.5 py-1.5 rounded-full bg-white hover:bg-charcoal-100 text-charcoal-900 border border-charcoal-200 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors">
+                  <i class="ph ph-tree-structure text-sm"></i> Organigrama
+                </button>
                 <button
                   v-if="comp.is_owner"
                   type="button"
@@ -353,12 +360,20 @@ export default {
 
               <div class="grid grid-cols-2 gap-3 p-4 rounded-3xl bg-offwhite border border-charcoal-200/70 text-xs">
                 <div>
-                  <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Responsable</span>
-                  <span class="font-bold text-charcoal-900">{{ a.responsable }}</span>
+                  <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Jefe / Responsable</span>
+                  <span class="font-bold text-charcoal-900 block">{{ a.responsable_empleado?.nombre || a.responsable || 'Por asignar' }}</span>
+                  <span v-if="a.responsable_empleado?.puesto" class="text-[11px] text-charcoal-500 font-medium block">{{ a.responsable_empleado.puesto }}</span>
                 </div>
                 <div>
                   <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Ubicación / Sede</span>
                   <span class="font-semibold text-charcoal-700">{{ a.ubicacion }}</span>
+                </div>
+                <div v-if="a.area_padre_nombre" class="col-span-2">
+                  <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Reporta a</span>
+                  <span class="inline-flex items-center gap-1.5 font-semibold text-charcoal-800">
+                    <i class="ph ph-git-branch text-xs text-charcoal-400"></i>
+                    <span>{{ a.area_padre_nombre }}</span>
+                  </span>
                 </div>
                 <div class="col-span-2 sm:col-span-1">
                   <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Horario Base</span>

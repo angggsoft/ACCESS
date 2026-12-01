@@ -57,7 +57,8 @@ export default {
     'copy-invite-credentials',
     'submit-join-company',
     'remove-member',
-    'submit-create-company'
+    'submit-create-company',
+    'open-org-chart'
   ],
   setup() {
     const { isMobile } = useViewport();
@@ -195,7 +196,14 @@ export default {
                 </p>
               </div>
 
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div class="grid grid-cols-1 gap-2" :class="comp.is_owner ? 'sm:grid-cols-3' : 'sm:grid-cols-2'">
+                <button
+                  type="button"
+                  @click="$emit('open-org-chart', comp)"
+                  class="min-h-[44px] px-4 py-2 rounded-2xl bg-white hover:bg-charcoal-50 text-charcoal-900 border border-charcoal-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer">
+                  <i class="ph ph-tree-structure text-base"></i>
+                  <span>Organigrama</span>
+                </button>
                 <button
                   v-if="comp.is_owner"
                   type="button"
@@ -207,8 +215,7 @@ export default {
                 <button
                   type="button"
                   @click="$emit('open-new-branch', comp)"
-                  class="min-h-[44px] px-4 py-2 rounded-2xl bg-[#18181B] hover:bg-black text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                  :class="comp.is_owner ? '' : 'sm:col-span-2'">
+                  class="min-h-[44px] px-4 py-2 rounded-2xl bg-[#18181B] hover:bg-black text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer">
                   <i class="ph ph-plus text-base"></i>
                   <span>Nueva Sucursal</span>
                 </button>
@@ -359,12 +366,20 @@ export default {
 
               <div class="grid grid-cols-2 gap-2.5 p-3.5 rounded-2xl bg-offwhite border border-charcoal-200/70 text-xs">
                 <div class="min-w-0">
-                  <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Responsable</span>
-                  <span class="font-bold text-charcoal-900 truncate block">{{ a.responsable || '—' }}</span>
+                  <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Jefe / Responsable</span>
+                  <span class="font-bold text-charcoal-900 truncate block">{{ a.responsable_empleado?.nombre || a.responsable || '—' }}</span>
+                  <span v-if="a.responsable_empleado?.puesto" class="text-[10px] text-charcoal-500 font-medium truncate block">{{ a.responsable_empleado.puesto }}</span>
                 </div>
                 <div class="min-w-0">
                   <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Ubicación</span>
                   <span class="font-semibold text-charcoal-700 truncate block">{{ a.ubicacion || '—' }}</span>
+                </div>
+                <div v-if="a.area_padre_nombre" class="col-span-2">
+                  <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Reporta a</span>
+                  <span class="inline-flex items-center gap-1.5 font-semibold text-charcoal-800">
+                    <i class="ph ph-git-branch text-xs text-charcoal-400"></i>
+                    <span>{{ a.area_padre_nombre }}</span>
+                  </span>
                 </div>
                 <div class="col-span-2 sm:col-span-1 min-w-0">
                   <span class="text-[10px] font-bold uppercase text-charcoal-400 block">Horario Base</span>

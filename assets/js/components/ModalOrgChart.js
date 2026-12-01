@@ -1,0 +1,959 @@
+// Component: ModalOrgChart
+// Modal interactivo de Organigrama Jerárquico por Empresa (Árbol + Lista + Editor Rápido de Jerarquía)
+
+import { ref, computed, watch, onMounted } from 'vue';
+import ModalBase from './ModalBase.js';
+import { useViewport } from '../composables/useViewport.js';
+
+function getInitials(name) {
+  const parts = String(name || 'AC').trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return (parts[0] || 'AC').slice(0, 2).toUpperCase();
+}
+
+function nodeMatchesQuery(node, q) {
+  if (!q) return false;
+  const fields = [
+    node.nombre,
+    node.codigo,
+    node.sucursal_nombre,
+    node.jefe?.nombre,
+    node.jefe?.puesto,
+    node.jefe?.codigo_empleado,
+    ...(node.miembros || []).flatMap(m => [m.nombre, m.puesto, m.codigo_empleado])
+  ];
+  return fields.some(f => String(f || '').toLowerCase().includes(q));
+}
+
+function branchHasMatch(node, q) {
+  if (!q) return false;
+  if (nodeMatchesQuery(node, q)) return true;
+  return (node.children || []).some(ch => branchHasMatch(ch, q));
+}
+
+const OrgChartNode = {
+  name: 'OrgChartNode',
+  props: {
+    node: { type: Object, required: true },
+    mode: { type: String, default: 'tree' },
+    searchQuery: { type: String, default: '' },
+    expandSignal: { type: Number, default: 0 },
+    collapseSignal: { type: Number, default: 0 },
+    showBranchBadge: { type: Boolean, default: false }
+  },
+  emits: ['edit-hierarchy'],
+  setup(props) {
+    const membersOpen = ref((props.node.miembros || []).length > 0 && (props.node.miembros || []).length <= 5);
+    const childrenOpen = ref(true);
+
+    const normalizedQuery = computed(() => String(props.searchQuery || '').trim().toLowerCase());
+
+    const isDirectMatch = computed(() => nodeMatchesQuery(props.node, normalizedQuery.value));
+    const hasBranchMatch = computed(() => branchHasMatch(props.node, normalizedQuery.value));
+
+    const filteredMembers = computed(() => {
+      const members = props.node.miembros || [];
+      const q = normalizedQuery.value;
+      if (!q) return members;
+      const areaOrBossMatch =
+        String(props.node.nombre || '').toLowerCase().includes(q) ||
+        String(props.node.codigo || '').toLowerCase().includes(q) ||
+        String(props.node.jefe?.nombre || '').toLowerCase().includes(q) ||
+        String(props.node.jefe?.puesto || '').toLowerCase().includes(q);
+      if (areaOrBossMatch) return members;
+      return members.filter(m =>
+        String(m.nombre || '').toLowerCase().includes(q) ||
+        String(m.puesto || '').toLowerCase().includes(q) ||
+        String(m.codigo_empleado || '').toLowerCase().includes(q)
+      );
+    });
+
+    watch(normalizedQuery, (q) => {
+      if (!q) return;
+      if (hasBranchMatch.value) {
+        childrenOpen.value = true;
+      }
+      if (
+        (props.node.miembros || []).some(m =>
+          String(m.nombre || '').toLowerCase().includes(q) ||
+          String(m.puesto || '').toLowerCase().includes(q) ||
+          String(m.codigo_empleado || '').toLowerCase().includes(q)
+        )
+      ) {
+        membersOpen.value = true;
+      }
+    });
+
+    watch(() => props.expandSignal, () => {
+      if ((props.node.miembros || []).length > 0) membersOpen.value = true;
+      childrenOpen.value = true;
+    });
+
+    watch(() => props.collapseSignal, () => {
+      membersOpen.value = false;
+    });
+
+    return {
+      membersOpen,
+      childrenOpen,
+      normalizedQuery,
+      isDirectMatch,
+      filteredMembers,
+      getInitials
+    };
+  },
+  template: `
+    <li v-if="mode === 'tree'">
+      <div
+        @mousedown.stop
+        class="w-[272px] bg-white rounded-2xl border transition-all text-left flex flex-col overflow-hidden"
+        :class="isDirectMatch
+          ? 'border-charcoal-900 ring-2 ring-charcoal-900/15 shadow-md'
+          : 'border-charcoal-200 shadow-2xs hover:border-charcoal-300'">
+
+        <!-- Cabecera del Área -->
+        <div class="px-3.5 py-2.5 border-b border-charcoal-100 flex items-start justify-between gap-2 bg-white">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <h4 class="text-xs font-bold text-charcoal-900 truncate max-w-[170px]" :title="node.nombre">{{ node.nombre }}</h4>
+              <span v-if="showBranchBadge && node.sucursal_nombre" class="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-charcoal-100 text-charcoal-700 truncate max-w-[110px]">
+                {{ node.sucursal_nombre }}
+              </span>
+            </div>
+            <div class="flex items-center gap-2 mt-0.5 text-[10px] mono-code text-charcoal-400">
+              <span>{{ node.codigo || 'AREA' }}</span>
+              <span>·</span>
+              <span class="text-charcoal-600 font-semibold">{{ node.total_equipo_rama }} en rama</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            @click.stop="$emit('edit-hierarchy', node)"
+            title="Configurar jefe y dependencia del área"
+            aria-label="Configurar jerarquía del área"
+            class="w-7 h-7 rounded-full flex items-center justify-center text-charcoal-500 hover:text-charcoal-900 hover:bg-charcoal-100 transition-colors cursor-pointer shrink-0">
+            <i class="ph ph-sliders-horizontal text-sm"></i>
+          </button>
+        </div>
+
+        <!-- Bloque Jefe de Área -->
+        <div class="p-3 space-y-2.5">
+          <div
+            v-if="node.jefe"
+            class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200/80 flex items-center gap-2.5">
+            <div class="w-8 h-8 rounded-full bg-[#18181B] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+              {{ getInitials(node.jefe.nombre) }}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-[9px] font-bold uppercase tracking-wider text-charcoal-500">Jefe de Área</span>
+                <span class="text-[9px] mono-code text-charcoal-400">{{ node.jefe.codigo_empleado }}</span>
+              </div>
+              <p class="text-xs font-bold text-charcoal-900 truncate" :title="node.jefe.nombre">{{ node.jefe.nombre }}</p>
+              <p class="text-[11px] text-charcoal-600 truncate" :title="node.jefe.puesto">{{ node.jefe.puesto }}</p>
+            </div>
+          </div>
+
+          <div
+            v-else
+            class="p-2.5 rounded-xl bg-amber-50/70 border border-dashed border-amber-300 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <span class="text-[9px] font-bold uppercase tracking-wider text-amber-700 block">Sin jefe asignado</span>
+              <span v-if="node.responsable && node.responsable !== 'Por asignar'" class="text-[11px] text-amber-900/80 truncate block">
+                Ref: {{ node.responsable }}
+              </span>
+            </div>
+            <button
+              type="button"
+              @click.stop="$emit('edit-hierarchy', node)"
+              class="px-2.5 py-1 rounded-full bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-[10px] font-bold cursor-pointer shrink-0">
+              Asignar
+            </button>
+          </div>
+
+          <!-- Lista colapsable de colaboradores -->
+          <div v-if="(node.miembros || []).length > 0" class="pt-1 border-t border-charcoal-100">
+            <button
+              type="button"
+              @click.stop="membersOpen = !membersOpen"
+              class="w-full py-1 px-1 flex items-center justify-between text-[11px] font-semibold text-charcoal-700 hover:text-charcoal-900 cursor-pointer">
+              <span class="flex items-center gap-1.5">
+                <i class="ph ph-users text-xs text-charcoal-400"></i>
+                <span>Equipo directo ({{ filteredMembers.length }})</span>
+              </span>
+              <i class="ph ph-caret-down text-xs text-charcoal-400 transition-transform duration-150" :class="{ 'rotate-180': membersOpen }"></i>
+            </button>
+
+            <div v-if="membersOpen" class="mt-1.5 space-y-1 max-h-44 overflow-y-auto pr-0.5">
+              <div
+                v-for="m in filteredMembers"
+                :key="'m-' + m.id"
+                class="px-2 py-1.5 rounded-lg bg-charcoal-50/70 hover:bg-charcoal-100/70 flex items-center gap-2 transition-colors">
+                <div class="w-6 h-6 rounded-full bg-charcoal-200/80 text-charcoal-800 text-[9px] font-bold flex items-center justify-center shrink-0">
+                  {{ getInitials(m.nombre) }}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[11px] font-semibold text-charcoal-900 truncate">{{ m.nombre }}</span>
+                    <span
+                      class="w-1.5 h-1.5 rounded-full shrink-0"
+                      :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"
+                      :title="m.estado"></span>
+                  </div>
+                  <div class="flex items-center justify-between gap-1 text-[10px] text-charcoal-500">
+                    <span class="truncate">{{ m.puesto }}</span>
+                    <span class="mono-code text-[9px] text-charcoal-400 shrink-0">{{ m.codigo_empleado }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-else class="pt-1 border-t border-charcoal-100 text-[10px] text-charcoal-400 text-center py-0.5">
+            Sin colaboradores adicionales en el área
+          </div>
+        </div>
+
+        <!-- Botón de colapso de sub-áreas -->
+        <button
+          v-if="(node.children || []).length > 0"
+          type="button"
+          @click.stop="childrenOpen = !childrenOpen"
+          class="w-full py-1.5 px-3 bg-charcoal-50 hover:bg-charcoal-100 border-t border-charcoal-100 text-[10px] font-bold text-charcoal-600 flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+          <i class="ph text-xs" :class="childrenOpen ? 'ph-minus-circle' : 'ph-plus-circle'"></i>
+          <span>{{ childrenOpen ? 'Ocultar' : 'Mostrar' }} {{ node.children.length }} sub-área(s)</span>
+        </button>
+      </div>
+
+      <ul v-if="(node.children || []).length > 0 && childrenOpen">
+        <OrgChartNode
+          v-for="ch in node.children"
+          :key="'tree-ch-' + ch.id"
+          :node="ch"
+          mode="tree"
+          :search-query="searchQuery"
+          :expand-signal="expandSignal"
+          :collapse-signal="collapseSignal"
+          :show-branch-badge="showBranchBadge"
+          @edit-hierarchy="$emit('edit-hierarchy', $event)"
+        />
+      </ul>
+    </li>
+
+    <!-- MODO LISTA JERÁRQUICA (Móvil y vista compacta) -->
+    <div v-else class="space-y-2.5">
+      <div
+        class="bg-white rounded-2xl border transition-all overflow-hidden"
+        :class="isDirectMatch ? 'border-charcoal-900 ring-1 ring-charcoal-900/15 shadow-sm' : 'border-charcoal-200 shadow-2xs'">
+
+        <div class="px-4 py-3 border-b border-charcoal-100 flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h4 class="text-xs sm:text-sm font-bold text-charcoal-900">{{ node.nombre }}</h4>
+              <span v-if="showBranchBadge && node.sucursal_nombre" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-charcoal-100 text-charcoal-700">
+                {{ node.sucursal_nombre }}
+              </span>
+            </div>
+            <p class="text-[10px] mono-code text-charcoal-400 mt-0.5">
+              {{ node.codigo || 'AREA' }} · {{ node.total_equipo_rama }} persona(s) en rama
+            </p>
+          </div>
+          <button
+            type="button"
+            @click="$emit('edit-hierarchy', node)"
+            class="min-h-[36px] px-3 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+            <i class="ph ph-sliders-horizontal text-xs"></i>
+            <span>Jerarquía</span>
+          </button>
+        </div>
+
+        <div class="p-3.5 space-y-2.5">
+          <div v-if="node.jefe" class="p-2.5 rounded-xl bg-offwhite border border-charcoal-200/80 flex items-center gap-2.5">
+            <div class="w-8 h-8 rounded-full bg-[#18181B] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+              {{ getInitials(node.jefe.nombre) }}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[9px] font-bold uppercase tracking-wider text-charcoal-500">Jefe de Área</span>
+                <span class="text-[10px] mono-code text-charcoal-400">{{ node.jefe.codigo_empleado }}</span>
+              </div>
+              <p class="text-xs font-bold text-charcoal-900 truncate">{{ node.jefe.nombre }}</p>
+              <p class="text-[11px] text-charcoal-600 truncate">{{ node.jefe.puesto }}</p>
+            </div>
+          </div>
+
+          <div v-else class="p-2.5 rounded-xl bg-amber-50/70 border border-dashed border-amber-300 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-amber-700 block">Sin jefe asignado</span>
+              <span v-if="node.responsable && node.responsable !== 'Por asignar'" class="text-[11px] text-amber-900/80 truncate block">
+                Ref: {{ node.responsable }}
+              </span>
+            </div>
+            <button
+              type="button"
+              @click="$emit('edit-hierarchy', node)"
+              class="min-h-[34px] px-3 rounded-full bg-white border border-amber-300 text-amber-900 text-[11px] font-bold cursor-pointer shrink-0">
+              Asignar jefe
+            </button>
+          </div>
+
+          <div v-if="(node.miembros || []).length > 0" class="pt-1 border-t border-charcoal-100">
+            <button
+              type="button"
+              @click="membersOpen = !membersOpen"
+              class="w-full py-1.5 flex items-center justify-between text-xs font-semibold text-charcoal-700 cursor-pointer">
+              <span class="flex items-center gap-1.5">
+                <i class="ph ph-users text-sm text-charcoal-400"></i>
+                <span>Equipo directo ({{ filteredMembers.length }})</span>
+              </span>
+              <i class="ph ph-caret-down text-xs text-charcoal-400 transition-transform" :class="{ 'rotate-180': membersOpen }"></i>
+            </button>
+
+            <div v-if="membersOpen" class="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <div
+                v-for="m in filteredMembers"
+                :key="'ml-' + m.id"
+                class="px-2.5 py-2 rounded-xl bg-charcoal-50/80 flex items-center gap-2">
+                <div class="w-7 h-7 rounded-full bg-charcoal-200 text-charcoal-800 text-[10px] font-bold flex items-center justify-center shrink-0">
+                  {{ getInitials(m.nombre) }}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-xs font-semibold text-charcoal-900 truncate">{{ m.nombre }}</span>
+                    <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="m.estado === 'ACTIVO' ? 'bg-emerald-500' : 'bg-charcoal-300'"></span>
+                  </div>
+                  <div class="flex items-center justify-between gap-1 text-[10px] text-charcoal-500">
+                    <span class="truncate">{{ m.puesto }}</span>
+                    <span class="mono-code text-charcoal-400 shrink-0">{{ m.codigo_empleado }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="(node.children || []).length > 0" class="pl-4 sm:pl-6 ml-3 border-l-2 border-charcoal-200 space-y-2.5">
+        <OrgChartNode
+          v-for="ch in node.children"
+          :key="'list-ch-' + ch.id"
+          :node="ch"
+          mode="list"
+          :search-query="searchQuery"
+          :expand-signal="expandSignal"
+          :collapse-signal="collapseSignal"
+          :show-branch-badge="showBranchBadge"
+          @edit-hierarchy="$emit('edit-hierarchy', $event)"
+        />
+      </div>
+    </div>
+  `
+};
+
+export default {
+  name: 'ModalOrgChart',
+  components: {
+    ModalBase,
+    OrgChartNode
+  },
+  props: {
+    company: { type: Object, required: true }
+  },
+  emits: ['close', 'updated', 'toast'],
+  setup(props, { emit }) {
+    const { isMobile } = useViewport();
+    const isLoading = ref(true);
+    const errorMsg = ref('');
+    const orgData = ref(null);
+    const selectedBranchId = ref(0);
+    const searchQuery = ref('');
+    const viewMode = ref(isMobile.value ? 'list' : 'tree');
+
+    const zoom = ref(1);
+    const panX = ref(0);
+    const panY = ref(0);
+    const isDragging = ref(false);
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let dragOriginX = 0;
+    let dragOriginY = 0;
+
+    const expandSignal = ref(0);
+    const collapseSignal = ref(0);
+    const showUnassigned = ref(false);
+
+    // Estado del editor rápido de jerarquía
+    const editingArea = ref(null);
+    const editManagerId = ref(null);
+    const editParentAreaId = ref(null);
+    const editManagerSearch = ref('');
+    const isSavingHierarchy = ref(false);
+
+    async function loadOrgChart() {
+      if (!props.company?.id) return;
+      isLoading.value = true;
+      errorMsg.value = '';
+      try {
+        const qs = selectedBranchId.value > 0 ? `?sucursal_id=${selectedBranchId.value}` : '';
+        const res = await fetch(`/api/companies/${props.company.id}/org-chart${qs}`);
+        const data = await res.json();
+        if (!res.ok) {
+          errorMsg.value = data.detail || 'No se pudo cargar el organigrama.';
+          return;
+        }
+        orgData.value = data.org_chart;
+      } catch (e) {
+        errorMsg.value = 'Error de conexión al cargar el organigrama.';
+      } finally {
+        isLoading.value = false;
+      }
+    }
+
+    onMounted(loadOrgChart);
+
+    watch(() => props.company?.id, () => {
+      selectedBranchId.value = 0;
+      resetViewport();
+      loadOrgChart();
+    });
+
+    watch(selectedBranchId, () => {
+      resetViewport();
+      loadOrgChart();
+    });
+
+    function resetViewport() {
+      zoom.value = 1;
+      panX.value = 0;
+      panY.value = 0;
+    }
+
+    function zoomIn() {
+      zoom.value = Math.min(1.4, Number((zoom.value + 0.1).toFixed(2)));
+    }
+
+    function zoomOut() {
+      zoom.value = Math.max(0.55, Number((zoom.value - 0.1).toFixed(2)));
+    }
+
+    function onCanvasPointerDown(e) {
+      if (e.button !== 0 || viewMode.value !== 'tree') return;
+      if (e.target.closest('button, input, select')) return;
+      isDragging.value = true;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      dragOriginX = panX.value;
+      dragOriginY = panY.value;
+    }
+
+    function onCanvasPointerMove(e) {
+      if (!isDragging.value) return;
+      panX.value = dragOriginX + (e.clientX - dragStartX);
+      panY.value = dragOriginY + (e.clientY - dragStartY);
+    }
+
+    function onCanvasPointerUp() {
+      isDragging.value = false;
+    }
+
+    const sucursales = computed(() => orgData.value?.sucursales || []);
+    const stats = computed(() => orgData.value?.stats || {
+      total_empleados: 0,
+      empleados_activos: 0,
+      total_areas: 0,
+      areas_con_jefe: 0,
+      total_sucursales: 0,
+      sin_area_count: 0
+    });
+    const treeRoots = computed(() => orgData.value?.tree || []);
+    const unassignedEmployees = computed(() => orgData.value?.unassigned_employees || []);
+    const showBranchBadge = computed(() => sucursales.value.length > 1 && Number(selectedBranchId.value) === 0);
+
+    const filteredEditEmployees = computed(() => {
+      const list = orgData.value?.employees_catalog || [];
+      const q = editManagerSearch.value.trim().toLowerCase();
+      if (!q) return list;
+      return list.filter(e =>
+        String(e.nombre || '').toLowerCase().includes(q) ||
+        String(e.puesto || '').toLowerCase().includes(q) ||
+        String(e.codigo_empleado || '').toLowerCase().includes(q)
+      );
+    });
+
+    const availableParentAreasForEdit = computed(() => {
+      const allAreas = orgData.value?.areas_flat || [];
+      if (!editingArea.value) return allAreas;
+      const selfId = Number(editingArea.value.id);
+      const childrenByParent = new Map();
+      for (const a of allAreas) {
+        const pid = a.area_padre_id != null ? Number(a.area_padre_id) : null;
+        if (pid !== null) {
+          if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+          childrenByParent.get(pid).push(Number(a.id));
+        }
+      }
+      const forbidden = new Set([selfId]);
+      const queue = [selfId];
+      while (queue.length) {
+        const curr = queue.shift();
+        for (const chId of (childrenByParent.get(curr) || [])) {
+          if (!forbidden.has(chId)) {
+            forbidden.add(chId);
+            queue.push(chId);
+          }
+        }
+      }
+      return allAreas.filter(a => !forbidden.has(Number(a.id)));
+    });
+
+    function openHierarchyEditor(node) {
+      editingArea.value = node;
+      editManagerId.value = node.responsable_empleado_id ?? null;
+      editParentAreaId.value = node.area_padre_id ?? null;
+      editManagerSearch.value = '';
+    }
+
+    function closeHierarchyEditor() {
+      editingArea.value = null;
+      editManagerSearch.value = '';
+    }
+
+    async function saveHierarchyEditor() {
+      if (!editingArea.value) return;
+      isSavingHierarchy.value = true;
+      try {
+        const res = await fetch(`/api/areas/${editingArea.value.id}/hierarchy`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            responsable_empleado_id: editManagerId.value,
+            area_padre_id: editParentAreaId.value
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          emit('toast', data.detail || 'No se pudo actualizar la jerarquía del área.', 'error');
+          return;
+        }
+        emit('toast', data.message || 'Jerarquía del área actualizada');
+        closeHierarchyEditor();
+        await loadOrgChart();
+        emit('updated');
+      } catch (e) {
+        emit('toast', 'Error de conexión al guardar jerarquía.', 'error');
+      } finally {
+        isSavingHierarchy.value = false;
+      }
+    }
+
+    return {
+      isLoading,
+      errorMsg,
+      orgData,
+      selectedBranchId,
+      searchQuery,
+      viewMode,
+      zoom,
+      panX,
+      panY,
+      isDragging,
+      expandSignal,
+      collapseSignal,
+      showUnassigned,
+      sucursales,
+      stats,
+      treeRoots,
+      unassignedEmployees,
+      showBranchBadge,
+      editingArea,
+      editManagerId,
+      editParentAreaId,
+      editManagerSearch,
+      isSavingHierarchy,
+      filteredEditEmployees,
+      availableParentAreasForEdit,
+      loadOrgChart,
+      resetViewport,
+      zoomIn,
+      zoomOut,
+      onCanvasPointerDown,
+      onCanvasPointerMove,
+      onCanvasPointerUp,
+      openHierarchyEditor,
+      closeHierarchyEditor,
+      saveHierarchyEditor,
+      getInitials
+    };
+  },
+  template: `
+    <ModalBase
+      :title="'Organigrama · ' + (company?.nombre || 'Empresa')"
+      subtitle="Estructura jerárquica por áreas, jefes designados y colaboradores."
+      size="wide"
+      :hideFooter="true"
+      @close="$emit('close')">
+
+      <div class="space-y-4 text-xs">
+
+        <!-- BARRA SUPERIOR: MÉTRICAS Y CONTROLES -->
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-offwhite p-3.5 rounded-2xl border border-charcoal-200/80">
+          <!-- Pills de resumen -->
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-3 py-1 rounded-full bg-white border border-charcoal-200 font-bold text-charcoal-900 mono-code text-[11px] inline-flex items-center gap-1.5">
+              <i class="ph ph-users text-sm text-charcoal-400"></i>
+              {{ stats.total_empleados }} colaboradores
+            </span>
+            <span class="px-3 py-1 rounded-full bg-white border border-charcoal-200 font-bold text-charcoal-900 mono-code text-[11px] inline-flex items-center gap-1.5">
+              <i class="ph ph-tree-structure text-sm text-charcoal-400"></i>
+              {{ stats.total_areas }} áreas
+            </span>
+            <span
+              class="px-3 py-1 rounded-full font-bold mono-code text-[11px] inline-flex items-center gap-1.5 border"
+              :class="stats.total_areas > 0 && stats.areas_con_jefe === stats.total_areas
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-white text-charcoal-700 border-charcoal-200'">
+              <i class="ph ph-user-check text-sm"></i>
+              {{ stats.areas_con_jefe }}/{{ stats.total_areas }} con jefe
+            </span>
+          </div>
+
+          <!-- Buscador + Filtro Sucursal + Switch Vista -->
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="relative flex-1 sm:flex-initial min-w-[200px]">
+              <i class="ph ph-magnifying-glass text-sm text-charcoal-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+              <input
+                v-model="searchQuery"
+                type="text"
+                placeholder="Buscar persona, puesto o área..."
+                class="w-full h-9 pl-8 pr-7 rounded-xl border border-charcoal-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
+              <button
+                v-if="searchQuery"
+                type="button"
+                @click="searchQuery = ''"
+                aria-label="Limpiar búsqueda"
+                class="absolute right-2 top-1/2 -translate-y-1/2 text-charcoal-400 hover:text-charcoal-700 cursor-pointer">
+                <i class="ph ph-x text-xs"></i>
+              </button>
+            </div>
+
+            <select
+              v-if="sucursales.length > 1"
+              v-model.number="selectedBranchId"
+              aria-label="Filtrar por sucursal"
+              class="h-9 px-3 rounded-xl border border-charcoal-200 bg-white text-xs font-semibold text-charcoal-800 focus:outline-none focus:ring-2 focus:ring-charcoal-900 cursor-pointer">
+              <option :value="0">Todas las sucursales ({{ sucursales.length }})</option>
+              <option v-for="s in sucursales" :key="'org-suc-' + s.id" :value="s.id">
+                {{ s.nombre }} ({{ s.empleados_count }})
+              </option>
+            </select>
+
+            <div class="inline-flex p-1 rounded-xl bg-charcoal-100/90 border border-charcoal-200/70">
+              <button
+                type="button"
+                @click="viewMode = 'tree'"
+                class="px-3 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                :class="viewMode === 'tree' ? 'bg-white text-charcoal-900 shadow-2xs' : 'text-charcoal-600 hover:text-charcoal-900'">
+                <i class="ph ph-tree-structure text-xs"></i>
+                <span>Árbol</span>
+              </button>
+              <button
+                type="button"
+                @click="viewMode = 'list'"
+                class="px-3 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                :class="viewMode === 'list' ? 'bg-white text-charcoal-900 shadow-2xs' : 'text-charcoal-600 hover:text-charcoal-900'">
+                <i class="ph ph-list-bullets text-xs"></i>
+                <span>Lista</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- CONTENIDO PRINCIPAL -->
+        <div v-if="isLoading" class="py-16 flex flex-col items-center justify-center text-charcoal-400 gap-2">
+          <i class="ph ph-spinner-gap text-3xl animate-spin"></i>
+          <span class="text-xs font-medium">Construyendo organigrama...</span>
+        </div>
+
+        <div v-else-if="errorMsg" class="p-6 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <i class="ph ph-warning-circle text-lg text-rose-600 shrink-0"></i>
+            <span class="font-medium">{{ errorMsg }}</span>
+          </div>
+          <button
+            type="button"
+            @click="loadOrgChart"
+            class="px-3.5 py-1.5 rounded-full bg-white border border-rose-200 text-rose-800 font-bold text-xs cursor-pointer">
+            Reintentar
+          </button>
+        </div>
+
+        <div v-else-if="!treeRoots.length" class="p-10 rounded-3xl bg-offwhite border border-charcoal-200 text-center flex flex-col items-center justify-center">
+          <i class="ph ph-tree-structure text-4xl text-charcoal-300 mb-2"></i>
+          <h4 class="text-sm font-bold text-charcoal-900">Aún no hay áreas registradas para armar el organigrama</h4>
+          <p class="text-xs text-charcoal-500 mt-1 max-w-md">
+            Crea las áreas de la empresa en el apartado "Áreas y Turnos" y selecciona al empleado responsable de cada una.
+          </p>
+        </div>
+
+        <template v-else>
+          <!-- VISTA ÁRBOL INTERACTIVO -->
+          <div
+            v-if="viewMode === 'tree'"
+            class="relative rounded-3xl border border-charcoal-200 org-canvas-dots overflow-hidden select-none"
+            :class="isDragging ? 'cursor-grabbing' : 'cursor-grab'"
+            style="min-height: 440px; max-height: 62vh;"
+            @mousedown="onCanvasPointerDown"
+            @mousemove="onCanvasPointerMove"
+            @mouseup="onCanvasPointerUp"
+            @mouseleave="onCanvasPointerUp">
+
+            <!-- Controles flotantes de zoom / equipos -->
+            <div class="sticky top-3 left-3 right-3 z-10 px-3 pt-3 flex items-center justify-between gap-2 pointer-events-none">
+              <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm pointer-events-auto">
+                <button
+                  type="button"
+                  @click="expandSignal++"
+                  class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
+                  <i class="ph ph-arrows-out-simple text-xs"></i>
+                  <span>Expandir equipos</span>
+                </button>
+                <button
+                  type="button"
+                  @click="collapseSignal++"
+                  class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer inline-flex items-center gap-1">
+                  <i class="ph ph-arrows-in-simple text-xs"></i>
+                  <span>Contraer</span>
+                </button>
+              </div>
+
+              <div class="inline-flex items-center gap-1 p-1 rounded-full bg-white/95 backdrop-blur-sm border border-charcoal-200 shadow-sm pointer-events-auto">
+                <button
+                  type="button"
+                  @click="zoomOut"
+                  aria-label="Alejar"
+                  class="w-7 h-7 rounded-full hover:bg-charcoal-100 text-charcoal-700 flex items-center justify-center cursor-pointer">
+                  <i class="ph ph-minus text-xs"></i>
+                </button>
+                <span class="px-1.5 text-[11px] mono-code font-bold text-charcoal-800">{{ Math.round(zoom * 100) }}%</span>
+                <button
+                  type="button"
+                  @click="zoomIn"
+                  aria-label="Acercar"
+                  class="w-7 h-7 rounded-full hover:bg-charcoal-100 text-charcoal-700 flex items-center justify-center cursor-pointer">
+                  <i class="ph ph-plus text-xs"></i>
+                </button>
+                <button
+                  type="button"
+                  @click="resetViewport"
+                  title="Restablecer vista"
+                  class="px-2.5 py-1 rounded-full hover:bg-charcoal-100 text-[11px] font-semibold text-charcoal-700 cursor-pointer">
+                  Centrar
+                </button>
+              </div>
+            </div>
+
+            <!-- Lienzo desplazable con zoom -->
+            <div class="overflow-auto p-6 pb-10 flex justify-center min-h-[380px]">
+              <div
+                class="org-tree origin-top transition-transform duration-100"
+                :style="{ transform: 'translate(' + panX + 'px, ' + panY + 'px) scale(' + zoom + ')' }">
+
+                <!-- Cabecera de Empresa en la cima -->
+                <div class="flex flex-col items-center">
+                  <div class="px-5 py-3 rounded-2xl bg-[#18181B] text-white shadow-sm flex items-center gap-3">
+                    <div class="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                      <i class="ph ph-buildings text-base text-white"></i>
+                    </div>
+                    <div class="text-left">
+                      <div class="text-xs font-bold tracking-tight">{{ orgData?.company?.nombre }}</div>
+                      <div class="text-[10px] mono-code text-white/70">
+                        {{ selectedBranchId > 0 ? (sucursales.find(s => s.id === selectedBranchId)?.nombre || 'Sucursal') : (stats.total_sucursales + ' sucursal(es)') }}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="w-[1.5px] h-5 bg-charcoal-300"></div>
+                </div>
+
+                <ul>
+                  <OrgChartNode
+                    v-for="root in treeRoots"
+                    :key="'tree-root-' + root.id"
+                    :node="root"
+                    mode="tree"
+                    :search-query="searchQuery"
+                    :expand-signal="expandSignal"
+                    :collapse-signal="collapseSignal"
+                    :show-branch-badge="showBranchBadge"
+                    @edit-hierarchy="openHierarchyEditor"
+                  />
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- VISTA LISTA JERÁRQUICA -->
+          <div v-else class="space-y-3">
+            <div class="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                @click="expandSignal++"
+                class="px-3 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-semibold cursor-pointer">
+                Expandir equipos
+              </button>
+              <button
+                type="button"
+                @click="collapseSignal++"
+                class="px-3 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-semibold cursor-pointer">
+                Contraer
+              </button>
+            </div>
+
+            <OrgChartNode
+              v-for="root in treeRoots"
+              :key="'list-root-' + root.id"
+              :node="root"
+              mode="list"
+              :search-query="searchQuery"
+              :expand-signal="expandSignal"
+              :collapse-signal="collapseSignal"
+              :show-branch-badge="showBranchBadge"
+              @edit-hierarchy="openHierarchyEditor"
+            />
+          </div>
+        </template>
+
+        <!-- PERSONAL SIN ÁREA ASIGNADA -->
+        <div v-if="!isLoading && unassignedEmployees.length > 0" class="rounded-2xl bg-offwhite border border-charcoal-200 overflow-hidden">
+          <button
+            type="button"
+            @click="showUnassigned = !showUnassigned"
+            class="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-charcoal-100/50 transition-colors cursor-pointer">
+            <div class="flex items-center gap-2 min-w-0">
+              <i class="ph ph-user-circle-dashed text-base text-amber-600 shrink-0"></i>
+              <span class="text-xs font-bold text-charcoal-900">Colaboradores sin área vinculada ({{ unassignedEmployees.length }})</span>
+            </div>
+            <i class="ph ph-caret-down text-xs text-charcoal-500 transition-transform" :class="{ 'rotate-180': showUnassigned }"></i>
+          </button>
+
+          <div v-if="showUnassigned" class="px-4 pb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            <div
+              v-for="emp in unassignedEmployees"
+              :key="'unassigned-' + emp.id"
+              class="p-2.5 rounded-xl bg-white border border-charcoal-200 flex items-center gap-2.5">
+              <div class="w-7 h-7 rounded-full bg-charcoal-100 text-charcoal-700 text-[10px] font-bold flex items-center justify-center shrink-0">
+                {{ getInitials(emp.nombre) }}
+              </div>
+              <div class="min-w-0 flex-1">
+                <p class="text-xs font-bold text-charcoal-900 truncate">{{ emp.nombre }}</p>
+                <p class="text-[10px] text-charcoal-500 truncate">
+                  {{ emp.puesto }} · <span class="mono-code">{{ emp.codigo_empleado }}</span>
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- SUB-MODAL DE EDICIÓN RÁPIDA DE JERARQUÍA DE ÁREA -->
+      <div
+        v-if="editingArea"
+        class="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-[2px] p-0 sm:p-4"
+        @click.self="closeHierarchyEditor">
+        <div class="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl border border-charcoal-200 shadow-2xl overflow-hidden animate-in fade-in duration-150">
+          <div class="px-5 py-4 border-b border-charcoal-100 flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h4 class="text-sm font-bold text-charcoal-900 truncate">Jerarquía · {{ editingArea.nombre }}</h4>
+              <p class="text-[11px] text-charcoal-500 mt-0.5">Selecciona al jefe del área y, opcionalmente, el área superior a la que reporta.</p>
+            </div>
+            <button
+              type="button"
+              @click="closeHierarchyEditor"
+              aria-label="Cerrar editor de jerarquía"
+              class="w-8 h-8 rounded-full flex items-center justify-center text-charcoal-400 hover:text-charcoal-800 hover:bg-charcoal-100 cursor-pointer shrink-0">
+              <i class="ph ph-x text-base"></i>
+            </button>
+          </div>
+
+          <div class="p-5 space-y-4 text-xs max-h-[70vh] overflow-y-auto">
+            <!-- Selector de Jefe de Área -->
+            <div class="space-y-2">
+              <label class="block font-bold text-charcoal-800">Jefe / Responsable del Área</label>
+              <input
+                v-model="editManagerSearch"
+                type="text"
+                placeholder="Filtrar empleados por nombre, puesto o código..."
+                class="w-full h-9 px-3 rounded-xl border border-charcoal-200 bg-offwhite text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900" />
+
+              <div class="max-h-48 overflow-y-auto rounded-2xl border border-charcoal-200 p-1.5 space-y-1 bg-white">
+                <button
+                  type="button"
+                  @click="editManagerId = null"
+                  class="w-full text-left px-3 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                  :class="editManagerId === null ? 'bg-[#18181B] text-white' : 'hover:bg-charcoal-50 text-charcoal-700'">
+                  <span class="font-semibold">Sin jefe asignado</span>
+                  <i v-if="editManagerId === null" class="ph ph-check text-sm"></i>
+                </button>
+
+                <button
+                  v-for="emp in filteredEditEmployees"
+                  :key="'mgr-opt-' + emp.id"
+                  type="button"
+                  @click="editManagerId = emp.id"
+                  class="w-full text-left px-3 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                  :class="Number(editManagerId) === Number(emp.id) ? 'bg-[#18181B] text-white' : 'hover:bg-charcoal-50 text-charcoal-800'">
+                  <div class="min-w-0">
+                    <div class="font-bold truncate">{{ emp.nombre }}</div>
+                    <div
+                      class="text-[10px] truncate"
+                      :class="Number(editManagerId) === Number(emp.id) ? 'text-white/75' : 'text-charcoal-500'">
+                      {{ emp.puesto }} · <span class="mono-code">{{ emp.codigo_empleado }}</span>
+                      <span v-if="emp.sucursal_nombre"> · {{ emp.sucursal_nombre }}</span>
+                    </div>
+                  </div>
+                  <i v-if="Number(editManagerId) === Number(emp.id)" class="ph ph-check text-sm shrink-0"></i>
+                </button>
+              </div>
+            </div>
+
+            <!-- Selector de Área Superior -->
+            <div class="space-y-1.5">
+              <label class="block font-bold text-charcoal-800">Depende de / Área superior (Opcional)</label>
+              <select
+                v-model="editParentAreaId"
+                class="w-full h-10 px-3 rounded-xl border border-charcoal-200 bg-white font-semibold text-charcoal-900 focus:outline-none focus:ring-2 focus:ring-charcoal-900 cursor-pointer">
+                <option :value="null">Ninguna (Nivel raíz / Dirección)</option>
+                <option
+                  v-for="pa in availableParentAreasForEdit"
+                  :key="'pa-' + pa.id"
+                  :value="pa.id">
+                  {{ pa.nombre }}{{ pa.sucursal_nombre ? ' (' + pa.sucursal_nombre + ')' : '' }}
+                </option>
+              </select>
+            </div>
+          </div>
+
+          <div class="px-5 py-4 border-t border-charcoal-100 bg-offwhite flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              @click="closeHierarchyEditor"
+              class="px-5 py-2 rounded-full border border-charcoal-300 text-charcoal-700 hover:bg-white text-xs font-semibold cursor-pointer">
+              Cancelar
+            </button>
+            <button
+              type="button"
+              :disabled="isSavingHierarchy"
+              @click="saveHierarchyEditor"
+              class="px-6 py-2 rounded-full bg-[#18181B] hover:bg-black text-white text-xs font-bold cursor-pointer disabled:opacity-50">
+              {{ isSavingHierarchy ? 'Guardando...' : 'Guardar Jerarquía' }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+    </ModalBase>
+  `
+};

@@ -540,6 +540,94 @@
     .gooey-tooltip-stage.placement-left.is-closing .gooey-tooltip-body { transform: translateX(16px) scale(0.72, 0.88); }
     .gooey-tooltip-stage.placement-bottom.is-closing .gooey-tooltip-body { transform: translateY(-12px) scale(0.88, 0.72); }
     .gooey-tooltip-stage.placement-top.is-closing .gooey-tooltip-body { transform: translateY(12px) scale(0.88, 0.72); }
+
+    /* ========================================================
+       ORGANIGRAMA JERÁRQUICO ACCESS (.org-tree + .org-canvas-dots)
+       ======================================================== */
+    .org-canvas-dots {
+      background-color: #F9FAFB;
+      background-image: radial-gradient(#D4D4D8 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+    .org-tree ul {
+      position: relative;
+      padding-top: 22px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 18px;
+      margin: 0;
+      padding-left: 0;
+      list-style: none;
+    }
+    .org-tree > ul {
+      padding-top: 0;
+    }
+    .org-tree li {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 22px 6px 0 6px;
+      list-style: none;
+    }
+    .org-tree > ul > li {
+      padding-top: 0;
+    }
+    /* Líneas conectoras horizontales y verticales superiores */
+    .org-tree li::before,
+    .org-tree li::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      right: 50%;
+      border-top: 1.5px solid #D4D4D8;
+      width: 50%;
+      height: 22px;
+      pointer-events: none;
+    }
+    .org-tree li::after {
+      right: auto;
+      left: 50%;
+      border-left: 1.5px solid #D4D4D8;
+    }
+    .org-tree > ul > li::before,
+    .org-tree > ul > li::after {
+      display: none;
+    }
+    .org-tree li:only-child {
+      padding-top: 0;
+    }
+    .org-tree li:only-child::before,
+    .org-tree li:only-child::after {
+      display: none;
+    }
+    .org-tree ul ul:has(> li:only-child) {
+      padding-top: 22px;
+    }
+    .org-tree li:first-child::before,
+    .org-tree li:last-child::after {
+      border: 0 none;
+    }
+    .org-tree li:last-child::before {
+      border-right: 1.5px solid #D4D4D8;
+      border-top-right-radius: 10px;
+    }
+    .org-tree li:first-child::after {
+      border-top-left-radius: 10px;
+    }
+    /* Línea vertical descendente desde el padre hacia los hijos */
+    .org-tree ul ul::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 50%;
+      border-left: 1.5px solid #D4D4D8;
+      width: 0;
+      height: 22px;
+      transform: translateX(-0.75px);
+      pointer-events: none;
+    }
   </style>
 
   <!-- ES Module Import Map for Vue 3 Production Build -->
@@ -557,7 +645,7 @@
   <div id="app" v-cloak class="h-full w-full"></div>
 
   <!-- Main Vue 3 Application Script -->
-  <script type="module" src="/assets/js/app.js?v=20261120_period_email"></script>
+  <script type="module" src="/assets/js/app.js?v=20261201_org_chart"></script>
 
 </body>
 </html>
