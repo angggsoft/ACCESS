@@ -1449,7 +1449,24 @@ def init_db():
     _ensure_column(conn, "relojes", "marca", "TEXT DEFAULT 'HIKVISION'")
     _ensure_column(conn, "relojes", "ultimo_serial", "INTEGER DEFAULT 0")
     _ensure_column(conn, "relojes", "ultimo_cursor", "INTEGER DEFAULT 0")
+    _ensure_column(conn, "relojes", "es_compartido", "INTEGER DEFAULT 0")
+    _ensure_column(conn, "relojes", "politica_no_asignados", "TEXT DEFAULT 'EMPRESA_BASE'")
     cur.execute("UPDATE relojes SET marca = 'HIKVISION' WHERE marca IS NULL OR marca = ''")
+    cur.execute("UPDATE relojes SET es_compartido = 0 WHERE es_compartido IS NULL")
+    cur.execute("UPDATE relojes SET politica_no_asignados = 'EMPRESA_BASE' WHERE politica_no_asignados IS NULL OR politica_no_asignados = ''")
+
+    # 7.1 Tabla de Ruteo Multi-Empresa por Reloj (IDs dados de alta en el reloj -> Empresa/Sucursal destino)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS reloj_rutas_empresa (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            reloj_id INTEGER NOT NULL,
+            codigo_empleado TEXT NOT NULL,
+            empresa_destino_id INTEGER NOT NULL,
+            sucursal_destino_id INTEGER NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(reloj_id, codigo_empleado)
+        );
+    """)
 
     # 8. Tabla de Áreas / Departamentos
     cur.execute("""
@@ -2202,8 +2219,8 @@ def reset_clock_records(
 
         emp_id = int(clk["empresa_id"])
         suc_id = int(clk["sucursal_id"] or 0)
-        conds = ["reloj_id = ?"]
-        params: List[Any] = [device_id]
+        conds = ["reloj_id = ?", "empresa_id = ?"]
+        params: List[Any] = [device_id, emp_id]
         clean_from = (date_from or "").strip()[:10]
         clean_to = (date_to or "").strip()[:10]
         if clean_from:
@@ -2304,6 +2321,7 @@ def delete_clock_with_options(
     conn = get_conn()
     try:
         cur = conn.cursor()
+        cur.execute("DELETE FROM reloj_rutas_empresa WHERE reloj_id = ?", (device_id,))
         cur.execute("DELETE FROM relojes WHERE id = ?", (device_id,))
         cur.execute(
             "UPDATE password_reset_codes SET used = 1 WHERE used = 0 AND (purpose = ? OR purpose = ?)",
@@ -4497,6 +4515,530 @@ def touch_clock_heartbeat(clock_id: int, increment_events: int = 0):
     conn.close()
 
 
+def parse_clock_route_ids(raw_ids: Any, max_range_span: int = 500) -> List[str]:
+    """
+    Parsea una lista o cadena separada por comas/saltos de línea de IDs del reloj.
+    Soporta IDs exactos (ej. '130, 140') y rangos numéricos (ej. '200-210').
+    Retorna lista única preservando orden.
+    """
+    tokens: List[str] = []
+    if isinstance(raw_ids, (list, tuple, set)):
+        for item in raw_ids:
+            if item is None:
+                continue
+            for part in re.split(r"[,;\n\r]+", str(item)):
+                t = part.strip()
+                if t:
+                    tokens.append(t)
+    elif raw_ids is not None:
+        for part in re.split(r"[,;\n\r]+", str(raw_ids)):
+            t = part.strip()
+            if t:
+                tokens.append(t)
+
+    result: List[str] = []
+    seen = set()
+    for tok in tokens:
+        m = re.match(r"^(\d+)\s*-\s*(\d+)$", tok)
+        if m:
+            s_raw, e_raw = m.group(1), m.group(2)
+            start_n, end_n = int(s_raw), int(e_raw)
+            if start_n > end_n:
+                start_n, end_n = end_n, start_n
+            if (end_n - start_n) <= max_range_span:
+                pad = len(s_raw) if (s_raw.startswith("0") and len(s_raw) == len(e_raw)) else 0
+                for n in range(start_n, end_n + 1):
+                    val = str(n).zfill(pad) if pad else str(n)
+                    if val not in seen:
+                        seen.add(val)
+                        result.append(val)
+                continue
+        if tok not in seen:
+            seen.add(tok)
+            result.append(tok)
+    return result
+
+
+def get_clock_route_map(
+    reloj_id: int,
+    conn: Optional[DualConnection] = None
+) -> Dict[str, Tuple[int, int]]:
+    """Retorna el mapa {codigo_empleado: (empresa_destino_id, sucursal_destino_id)} para un reloj."""
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_conn()
+    try:
+        rows = conn.execute(
+            """
+            SELECT codigo_empleado, empresa_destino_id, sucursal_destino_id
+            FROM reloj_rutas_empresa
+            WHERE reloj_id = ?
+            """,
+            (int(reloj_id),)
+        ).fetchall()
+        return {
+            str(r["codigo_empleado"]).strip(): (int(r["empresa_destino_id"]), int(r["sucursal_destino_id"]))
+            for r in rows
+            if r["codigo_empleado"] is not None and str(r["codigo_empleado"]).strip()
+        }
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def resolve_clock_target(
+    clock: Dict[str, Any],
+    emp_no: str,
+    conn: Optional[DualConnection] = None,
+    route_map: Optional[Dict[str, Tuple[int, int]]] = None
+) -> Optional[Tuple[int, int]]:
+    """
+    Resuelve la (empresa_id, sucursal_id) destino para una checada recibida en `clock`
+    por el ID `emp_no` dado de alta en el reloj.
+    - Si `es_compartido` es 0: retorna siempre la empresa/sucursal propietaria del reloj.
+    - Si `es_compartido` es 1: busca `emp_no` en `reloj_rutas_empresa`.
+      Si no existe regla, aplica `politica_no_asignados`:
+        - 'IGNORAR' -> retorna None (se descarta la checada).
+        - 'EMPRESA_BASE' (default) -> retorna la empresa/sucursal propietaria del reloj.
+    """
+    base_emp = int(clock.get("empresa_id") or 1)
+    base_suc = int(clock.get("sucursal_id") or 1)
+    if not int(clock.get("es_compartido") or 0):
+        return (base_emp, base_suc)
+
+    clean_emp = str(emp_no or "").strip()
+    if clean_emp:
+        if route_map is not None:
+            hit = route_map.get(clean_emp)
+            if hit:
+                return hit
+        else:
+            owns_conn = conn is None
+            if owns_conn:
+                conn = get_conn()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT empresa_destino_id, sucursal_destino_id
+                    FROM reloj_rutas_empresa
+                    WHERE reloj_id = ? AND codigo_empleado = ?
+                    LIMIT 1
+                    """,
+                    (int(clock["id"]), clean_emp)
+                ).fetchone()
+                if row:
+                    return (int(row["empresa_destino_id"]), int(row["sucursal_destino_id"]))
+            finally:
+                if owns_conn:
+                    conn.close()
+
+    policy = str(clock.get("politica_no_asignados") or "EMPRESA_BASE").strip().upper()
+    if policy == "IGNORAR":
+        return None
+    return (base_emp, base_suc)
+
+
+def get_clock_routing_summaries(
+    reloj_ids: List[int],
+    conn: Optional[DualConnection] = None
+) -> Dict[int, Dict[str, Any]]:
+    """Resumen por reloj de cuántas empresas e IDs tiene configurados en reloj_rutas_empresa."""
+    clean_ids = [int(i) for i in reloj_ids if i]
+    if not clean_ids:
+        return {}
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_conn()
+    try:
+        placeholders = ",".join("?" for _ in clean_ids)
+        rows = conn.execute(
+            f"""
+            SELECT r.reloj_id, r.empresa_destino_id, r.sucursal_destino_id,
+                   e.nombre AS empresa_nombre, s.nombre AS sucursal_nombre,
+                   COUNT(*) AS ids_count
+            FROM reloj_rutas_empresa r
+            JOIN empresas e ON e.id = r.empresa_destino_id
+            LEFT JOIN sucursales s ON s.id = r.sucursal_destino_id
+            WHERE r.reloj_id IN ({placeholders})
+            GROUP BY r.reloj_id, r.empresa_destino_id, r.sucursal_destino_id, e.nombre, s.nombre
+            ORDER BY r.reloj_id ASC, e.nombre ASC, s.nombre ASC
+            """,
+            tuple(clean_ids)
+        ).fetchall()
+        out: Dict[int, Dict[str, Any]] = {}
+        for row in rows:
+            rid = int(row["reloj_id"])
+            entry = out.setdefault(rid, {
+                "shared_companies_count": 0,
+                "shared_ids_count": 0,
+                "shared_companies_summary": [],
+                "_emp_set": set(),
+            })
+            eid = int(row["empresa_destino_id"])
+            cnt = int(row["ids_count"] or 0)
+            entry["_emp_set"].add(eid)
+            entry["shared_companies_count"] = len(entry["_emp_set"])
+            entry["shared_ids_count"] += cnt
+            entry["shared_companies_summary"].append({
+                "empresa_id": eid,
+                "empresa_nombre": row["empresa_nombre"] or f"Empresa #{eid}",
+                "sucursal_id": int(row["sucursal_destino_id"] or 0),
+                "sucursal_nombre": row["sucursal_nombre"] or "",
+                "ids_count": cnt,
+            })
+        for entry in out.values():
+            entry.pop("_emp_set", None)
+        return out
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def get_shared_clocks_for_scope(
+    empresa_id: int,
+    sucursal_id: Optional[int] = None,
+    conn: Optional[DualConnection] = None
+) -> List[Dict[str, Any]]:
+    """
+    Devuelve relojes compartidos desde OTRA empresa que envían IDs hacia `(empresa_id, sucursal_id)`
+    para mostrarlos en modo solo lectura en la empresa secundaria.
+    """
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_conn()
+    try:
+        conds = [
+            "r.es_compartido = 1",
+            "r.empresa_id != ?",
+            "rt.empresa_destino_id = ?"
+        ]
+        params: List[Any] = [int(empresa_id), int(empresa_id)]
+        if sucursal_id:
+            conds.append("rt.sucursal_destino_id = ?")
+            params.append(int(sucursal_id))
+
+        route_rows = conn.execute(
+            f"""
+            SELECT rt.reloj_id, rt.codigo_empleado, rt.sucursal_destino_id,
+                   s.nombre AS dest_sucursal_nombre,
+                   e_own.nombre AS owner_empresa_nombre
+            FROM reloj_rutas_empresa rt
+            JOIN relojes r ON r.id = rt.reloj_id
+            JOIN empresas e_own ON e_own.id = r.empresa_id
+            LEFT JOIN sucursales s ON s.id = rt.sucursal_destino_id
+            WHERE {' AND '.join(conds)}
+            ORDER BY rt.reloj_id ASC, rt.id ASC
+            """,
+            tuple(params)
+        ).fetchall()
+        if not route_rows:
+            return []
+
+        grouped: Dict[int, Dict[str, Any]] = {}
+        for rr in route_rows:
+            rid = int(rr["reloj_id"])
+            g = grouped.setdefault(rid, {
+                "owner_empresa_nombre": rr["owner_empresa_nombre"] or "Empresa Principal",
+                "dest_sucursal_id": int(rr["sucursal_destino_id"] or 0),
+                "dest_sucursal_nombre": rr["dest_sucursal_nombre"] or "",
+                "assigned_ids": [],
+            })
+            code = str(rr["codigo_empleado"]).strip()
+            if code and code not in g["assigned_ids"]:
+                g["assigned_ids"].append(code)
+
+        rids = list(grouped.keys())
+        placeholders = ",".join("?" for _ in rids)
+        clk_rows = conn.execute(
+            f"SELECT * FROM relojes WHERE id IN ({placeholders}) ORDER BY id ASC",
+            tuple(rids)
+        ).fetchall()
+        results: List[Dict[str, Any]] = []
+        for c in clk_rows:
+            cd = dict(c)
+            meta = grouped.get(int(cd["id"]), {})
+            ids_sorted = sorted(meta.get("assigned_ids", []), key=_natural_code_sort_key)
+            cd["_shared_meta"] = {
+                "is_shared_readonly": True,
+                "owner_empresa_nombre": meta.get("owner_empresa_nombre", "Empresa Principal"),
+                "dest_sucursal_id": meta.get("dest_sucursal_id") or 0,
+                "dest_sucursal_nombre": meta.get("dest_sucursal_nombre", ""),
+                "assigned_ids": ids_sorted,
+                "assigned_ids_count": len(ids_sorted),
+            }
+            results.append(cd)
+        return results
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def get_clock_routing_config(user_id: int, device_id: int) -> Dict[str, Any]:
+    """Obtiene la configuración de ruteo multi-empresa de un reloj + IDs detectados + empresas elegibles."""
+    conn = get_conn()
+    try:
+        clk = conn.execute("SELECT * FROM relojes WHERE id = ?", (int(device_id),)).fetchone()
+        if not clk:
+            return {"ok": False, "status_code": 404, "error": "Reloj no encontrado."}
+
+        owner_emp_id = int(clk["empresa_id"])
+        if not user_has_company_access(user_id, owner_emp_id):
+            return {"ok": False, "status_code": 403, "error": "No tienes acceso a la empresa propietaria de este reloj."}
+
+        owner_emp_row = conn.execute(
+            "SELECT id, nombre, owner_user_id FROM empresas WHERE id = ?",
+            (owner_emp_id,)
+        ).fetchone()
+        if not owner_emp_row:
+            return {"ok": False, "status_code": 404, "error": "Empresa propietaria no encontrada."}
+
+        clock_owner_user_id = int(owner_emp_row["owner_user_id"])
+
+        # Empresas elegibles: únicamente empresas del mismo propietario a las que el usuario tiene acceso
+        user_companies = get_user_companies(user_id)
+        available_companies: List[Dict[str, Any]] = []
+        for comp in user_companies:
+            cid = int(comp["id"])
+            if cid == owner_emp_id:
+                continue
+            c_row = conn.execute(
+                "SELECT owner_user_id FROM empresas WHERE id = ? AND COALESCE(activo, 1) = 1",
+                (cid,)
+            ).fetchone()
+            if not c_row or int(c_row["owner_user_id"]) != clock_owner_user_id:
+                continue
+            sucs = [
+                {"id": int(s["id"]), "nombre": s["nombre"], "codigo": s.get("codigo", "")}
+                for s in (comp.get("sucursales") or [])
+            ]
+            if not sucs:
+                continue
+            available_companies.append({
+                "id": cid,
+                "nombre": comp["nombre"],
+                "sucursales": sucs,
+            })
+
+        # Reglas actuales agrupadas por (empresa_destino_id, sucursal_destino_id)
+        route_rows = conn.execute(
+            """
+            SELECT rt.codigo_empleado, rt.empresa_destino_id, rt.sucursal_destino_id,
+                   e.nombre AS empresa_nombre, s.nombre AS sucursal_nombre
+            FROM reloj_rutas_empresa rt
+            JOIN empresas e ON e.id = rt.empresa_destino_id
+            LEFT JOIN sucursales s ON s.id = rt.sucursal_destino_id
+            WHERE rt.reloj_id = ?
+            ORDER BY rt.id ASC
+            """,
+            (int(device_id),)
+        ).fetchall()
+
+        grouped_routes: Dict[Tuple[int, int], Dict[str, Any]] = {}
+        for rr in route_rows:
+            key = (int(rr["empresa_destino_id"]), int(rr["sucursal_destino_id"]))
+            grp = grouped_routes.setdefault(key, {
+                "empresa_destino_id": key[0],
+                "empresa_nombre": rr["empresa_nombre"] or f"Empresa #{key[0]}",
+                "sucursal_destino_id": key[1],
+                "sucursal_nombre": rr["sucursal_nombre"] or "",
+                "ids": [],
+            })
+            code = str(rr["codigo_empleado"]).strip()
+            if code and code not in grp["ids"]:
+                grp["ids"].append(code)
+
+        routes_list: List[Dict[str, Any]] = []
+        for grp in grouped_routes.values():
+            grp["ids"] = sorted(grp["ids"], key=_natural_code_sort_key)
+            grp["ids_text"] = ", ".join(grp["ids"])
+            routes_list.append(grp)
+
+        # IDs detectados históricamente en este reloj físico
+        det_rows = conn.execute(
+            """
+            SELECT c.codigo_empleado,
+                   MAX(c.nombre) AS nombre,
+                   c.empresa_id,
+                   e.nombre AS empresa_nombre,
+                   COUNT(*) AS total_checadas,
+                   MAX(c.fecha_hora_evento) AS ultima_checada
+            FROM checadas c
+            LEFT JOIN empresas e ON e.id = c.empresa_id
+            WHERE c.reloj_id = ?
+            GROUP BY c.codigo_empleado, c.empresa_id, e.nombre
+            ORDER BY MAX(c.fecha_hora_evento) DESC
+            LIMIT 200
+            """,
+            (int(device_id),)
+        ).fetchall()
+        detected_by_code: Dict[str, Dict[str, Any]] = {}
+        for dr in det_rows:
+            code = str(dr["codigo_empleado"] or "").strip()
+            if not code:
+                continue
+            if code not in detected_by_code:
+                detected_by_code[code] = {
+                    "codigo_empleado": code,
+                    "nombre": dr["nombre"] or f"Empleado #{code}",
+                    "empresa_id": int(dr["empresa_id"] or owner_emp_id),
+                    "empresa_nombre": dr["empresa_nombre"] or owner_emp_row["nombre"],
+                    "total_checadas": int(dr["total_checadas"] or 0),
+                    "ultima_checada": dr["ultima_checada"] or "",
+                }
+            else:
+                detected_by_code[code]["total_checadas"] += int(dr["total_checadas"] or 0)
+
+        detected_ids = sorted(detected_by_code.values(), key=lambda x: _natural_code_sort_key(x["codigo_empleado"]))
+
+        return {
+            "ok": True,
+            "reloj_id": int(clk["id"]),
+            "reloj_nombre": clk["nombre"],
+            "empresa_id": owner_emp_id,
+            "empresa_nombre": owner_emp_row["nombre"],
+            "sucursal_id": int(clk["sucursal_id"] or 1),
+            "es_compartido": bool(int(clk["es_compartido"] or 0)),
+            "politica_no_asignados": str(clk["politica_no_asignados"] or "EMPRESA_BASE").strip().upper(),
+            "routes": routes_list,
+            "detected_ids": detected_ids,
+            "available_companies": available_companies,
+        }
+    finally:
+        conn.close()
+
+
+def save_clock_routing_config(
+    user_id: int,
+    device_id: int,
+    es_compartido: bool,
+    politica_no_asignados: str,
+    routes: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """
+    Guarda la configuración de ruteo multi-empresa para un reloj.
+    Garantiza que:
+      - Solo se asignen empresas del mismo propietario a las que el usuario tiene acceso.
+      - Cada ID del reloj pertenezca como máximo a una empresa destino (sin conflictos).
+    """
+    policy = str(politica_no_asignados or "EMPRESA_BASE").strip().upper()
+    if policy not in ("EMPRESA_BASE", "IGNORAR"):
+        policy = "EMPRESA_BASE"
+
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        clk = cur.execute("SELECT * FROM relojes WHERE id = ?", (int(device_id),)).fetchone()
+        if not clk:
+            return {"ok": False, "status_code": 404, "error": "Reloj no encontrado."}
+
+        owner_emp_id = int(clk["empresa_id"])
+        if not user_has_company_access(user_id, owner_emp_id):
+            return {"ok": False, "status_code": 403, "error": "No tienes permiso para configurar este reloj."}
+
+        owner_emp_row = cur.execute(
+            "SELECT id, nombre, owner_user_id FROM empresas WHERE id = ?",
+            (owner_emp_id,)
+        ).fetchone()
+        if not owner_emp_row:
+            return {"ok": False, "status_code": 404, "error": "Empresa propietaria no encontrada."}
+
+        clock_owner_user_id = int(owner_emp_row["owner_user_id"])
+
+        normalized_rows: List[Tuple[str, int, int]] = []
+        assigned_id_owner: Dict[str, str] = {}
+
+        if es_compartido:
+            for item in (routes or []):
+                if not isinstance(item, dict):
+                    continue
+                dest_emp_id = int(item.get("empresa_destino_id") or 0)
+                dest_suc_id = int(item.get("sucursal_destino_id") or 0)
+                if not dest_emp_id:
+                    continue
+                if dest_emp_id == owner_emp_id:
+                    return {
+                        "ok": False,
+                        "status_code": 400,
+                        "error": "No es necesario agregar la empresa propietaria del reloj en las reglas secundarias."
+                    }
+                if not user_has_company_access(user_id, dest_emp_id):
+                    return {
+                        "ok": False,
+                        "status_code": 403,
+                        "error": "Solo puedes asignar empresas a las que tienes acceso."
+                    }
+                dest_emp_row = cur.execute(
+                    "SELECT id, nombre, owner_user_id FROM empresas WHERE id = ? AND COALESCE(activo, 1) = 1",
+                    (dest_emp_id,)
+                ).fetchone()
+                if not dest_emp_row:
+                    return {"ok": False, "status_code": 400, "error": "Empresa destino no encontrada o inactiva."}
+                if int(dest_emp_row["owner_user_id"]) != clock_owner_user_id:
+                    return {
+                        "ok": False,
+                        "status_code": 403,
+                        "error": f"No es posible compartir un reloj con '{dest_emp_row['nombre']}' porque pertenece a otro propietario."
+                    }
+
+                if dest_suc_id:
+                    suc_row = cur.execute(
+                        "SELECT id FROM sucursales WHERE id = ? AND empresa_id = ? AND COALESCE(activo, 1) = 1",
+                        (dest_suc_id, dest_emp_id)
+                    ).fetchone()
+                    if not suc_row:
+                        return {
+                            "ok": False,
+                            "status_code": 400,
+                            "error": f"La sucursal seleccionada no pertenece a '{dest_emp_row['nombre']}'."
+                        }
+                else:
+                    suc_row = cur.execute(
+                        "SELECT id FROM sucursales WHERE empresa_id = ? AND COALESCE(activo, 1) = 1 ORDER BY id ASC LIMIT 1",
+                        (dest_emp_id,)
+                    ).fetchone()
+                    if not suc_row:
+                        return {
+                            "ok": False,
+                            "status_code": 400,
+                            "error": f"La empresa '{dest_emp_row['nombre']}' no tiene sucursales activas."
+                        }
+                    dest_suc_id = int(suc_row["id"])
+
+                raw_ids = item.get("ids_text") if item.get("ids_text") is not None else item.get("ids")
+                parsed_ids = parse_clock_route_ids(raw_ids)
+                for code in parsed_ids:
+                    if code in assigned_id_owner:
+                        return {
+                            "ok": False,
+                            "status_code": 400,
+                            "error": f"El ID '{code}' está duplicado entre '{assigned_id_owner[code]}' y '{dest_emp_row['nombre']}'. Cada ID del reloj solo puede enviarse a una empresa."
+                        }
+                    assigned_id_owner[code] = dest_emp_row["nombre"]
+                    normalized_rows.append((code, dest_emp_id, dest_suc_id))
+
+        cur.execute(
+            "UPDATE relojes SET es_compartido = ?, politica_no_asignados = ? WHERE id = ?",
+            (1 if es_compartido else 0, policy, int(device_id))
+        )
+        cur.execute("DELETE FROM reloj_rutas_empresa WHERE reloj_id = ?", (int(device_id),))
+        for code, dest_emp_id, dest_suc_id in normalized_rows:
+            cur.execute(
+                """
+                INSERT INTO reloj_rutas_empresa (reloj_id, codigo_empleado, empresa_destino_id, sucursal_destino_id)
+                VALUES (?, ?, ?, ?)
+                """,
+                (int(device_id), code, dest_emp_id, dest_suc_id)
+            )
+        conn.commit()
+    except Exception:
+        conn._conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    return get_clock_routing_config(user_id, device_id)
+
+
 def resolve_employee_area_by_rules(
     cur: DualCursor,
     empresa_id: int,
@@ -4992,38 +5534,56 @@ def record_checkins_batch(events: List[Dict[str, Any]], clock: Dict[str, Any]) -
     """
     Procesa un lote de checadas (ej. ZKTeco ADMS /iclock/cdata?table=ATTLOG) reutilizando
     una única conexión y transacción para acelerar cargas masivas.
+    Soporta relojes compartidos multi-empresa enrutando cada ID según `reloj_rutas_empresa`.
     """
     conn = get_conn()
     try:
         cur = conn.cursor()
-        sucursal_id = int(clock.get("sucursal_id") or 1)
-        empresa_id = int(clock.get("empresa_id") or 1)
+        base_suc_id = int(clock.get("sucursal_id") or 1)
+        base_emp_id = int(clock.get("empresa_id") or 1)
         reloj_id = int(clock.get("id") or 1)
         reloj_nombre = clock.get("nombre") or "Terminal"
+        is_shared = bool(int(clock.get("es_compartido") or 0))
+        route_map = get_clock_route_map(reloj_id, conn=conn) if is_shared else None
 
-        suc_row = cur.execute("SELECT debounce_seconds FROM sucursales WHERE id = ?", (sucursal_id,)).fetchone()
-        if suc_row and suc_row["debounce_seconds"]:
-            debounce_seconds = int(suc_row["debounce_seconds"])
-        else:
-            try:
-                debounce_seconds = int(get_setting("debounce_seconds", 180))
-            except (ValueError, TypeError):
-                debounce_seconds = 180
+        try:
+            default_debounce = int(get_setting("debounce_seconds", 180))
+        except (ValueError, TypeError):
+            default_debounce = 180
+        debounce_cache: Dict[int, int] = {}
+
+        def _get_suc_debounce(sid: int) -> int:
+            if sid not in debounce_cache:
+                suc_row = cur.execute("SELECT debounce_seconds FROM sucursales WHERE id = ?", (sid,)).fetchone()
+                debounce_cache[sid] = int(suc_row["debounce_seconds"]) if (suc_row and suc_row["debounce_seconds"]) else default_debounce
+            return debounce_cache[sid]
 
         processed = 0
         inserted = 0
+        ignored = 0
         for ev in events:
+            emp_code = str(ev["emp_no"])
+            if is_shared:
+                target = resolve_clock_target(clock, emp_code, conn=conn, route_map=route_map)
+                if target is None:
+                    processed += 1
+                    ignored += 1
+                    continue
+                target_emp_id, target_suc_id = target
+            else:
+                target_emp_id, target_suc_id = base_emp_id, base_suc_id
+
             res = record_checkin(
                 serial_no=ev.get("serial_no"),
-                emp_no=str(ev["emp_no"]),
-                nombre=ev.get("nombre") or f"Empleado #{ev['emp_no']}",
+                emp_no=emp_code,
+                nombre=ev.get("nombre") or f"Empleado #{emp_code}",
                 tipo_evento=ev.get("tipo_evento") or "ZKTecoADMS",
                 sub_event_type=int(ev.get("sub_event_type") or 38),
                 fecha_hora=str(ev["fecha_hora"]),
                 reloj_nombre=reloj_nombre,
-                debounce_seconds=debounce_seconds,
-                empresa_id=empresa_id,
-                sucursal_id=sucursal_id,
+                debounce_seconds=_get_suc_debounce(target_suc_id),
+                empresa_id=target_emp_id,
+                sucursal_id=target_suc_id,
                 reloj_id=reloj_id,
                 conn=conn,
                 auto_commit=False,
@@ -5041,7 +5601,7 @@ def record_checkins_batch(events: List[Dict[str, Any]], clock: Dict[str, Any]) -
         """, (now_str, inserted, reloj_id))
 
         conn.commit()
-        return {"processed": processed, "inserted": inserted}
+        return {"processed": processed, "inserted": inserted, "ignored": ignored}
     except Exception:
         conn._conn.rollback()
         raise

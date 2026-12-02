@@ -25,6 +25,21 @@ export default {
     const guideDevice = ref(null);
     const busyDeviceId = ref(null);
 
+    // Modal de configuración multi-empresa (ruteo de IDs del reloj -> empresas del mismo usuario)
+    const isRoutingModalOpen = ref(false);
+    const routingDevice = ref(null);
+    const routingLoading = ref(false);
+    const routingSaving = ref(false);
+    const routingOwnerCompanyName = ref('');
+    const routingAvailableCompanies = ref([]);
+    const routingDetectedIds = ref([]);
+    const routingActiveRuleIdx = ref(0);
+    const routingForm = ref({
+      es_compartido: false,
+      politica_no_asignados: 'EMPRESA_BASE',
+      routes: []
+    });
+
     // Modal de seguridad (solo OWNER + contraseña + código por correo al admin)
     const isSecurityModalOpen = ref(false);
     const securityMode = ref('RESET_RECORDS'); // 'RESET_RECORDS' | 'DELETE_CLOCK'
@@ -409,6 +424,214 @@ export default {
       }
     }
 
+    function parseRouteIdsPreview(rawText) {
+      const text = String(rawText || '');
+      const parts = text.split(/[,;\n\r]+/).map(s => s.trim()).filter(Boolean);
+      const out = [];
+      const seen = new Set();
+      for (const tok of parts) {
+        const m = tok.match(/^(\d+)\s*-\s*(\d+)$/);
+        if (m) {
+          let s = parseInt(m[1], 10);
+          let e = parseInt(m[2], 10);
+          if (s > e) { const tmp = s; s = e; e = tmp; }
+          if (e - s <= 500) {
+            const pad = (m[1].startsWith('0') && m[1].length === m[2].length) ? m[1].length : 0;
+            for (let n = s; n <= e; n++) {
+              const v = pad ? String(n).padStart(pad, '0') : String(n);
+              if (!seen.has(v)) { seen.add(v); out.push(v); }
+            }
+            continue;
+          }
+        }
+        if (!seen.has(tok)) { seen.add(tok); out.push(tok); }
+      }
+      return out;
+    }
+
+    function getCompanyBranchesForRouting(empresaId) {
+      const comp = routingAvailableCompanies.value.find(c => Number(c.id) === Number(empresaId));
+      return comp?.sucursales || [];
+    }
+
+    function getCompanyNameForRouting(empresaId) {
+      const comp = routingAvailableCompanies.value.find(c => Number(c.id) === Number(empresaId));
+      return comp?.nombre || `Empresa #${empresaId}`;
+    }
+
+    const routingAssignedIdMap = computed(() => {
+      const map = new Map();
+      if (!routingForm.value.es_compartido) return map;
+      for (const r of (routingForm.value.routes || [])) {
+        const compName = getCompanyNameForRouting(r.empresa_destino_id);
+        for (const code of parseRouteIdsPreview(r.ids_text)) {
+          if (!map.has(code)) {
+            map.set(code, compName);
+          }
+        }
+      }
+      return map;
+    });
+
+    const routingDuplicateConflicts = computed(() => {
+      if (!routingForm.value.es_compartido) return [];
+      const seen = new Map();
+      const conflicts = [];
+      for (const r of (routingForm.value.routes || [])) {
+        const compName = getCompanyNameForRouting(r.empresa_destino_id);
+        for (const code of parseRouteIdsPreview(r.ids_text)) {
+          if (seen.has(code) && seen.get(code) !== compName) {
+            conflicts.push(`ID #${code} (${seen.get(code)} y ${compName})`);
+          } else {
+            seen.set(code, compName);
+          }
+        }
+      }
+      return conflicts;
+    });
+
+    const canSaveRouting = computed(() => {
+      if (routingLoading.value || routingSaving.value) return false;
+      if (routingDuplicateConflicts.value.length > 0) return false;
+      return true;
+    });
+
+    function addRoutingRule() {
+      const usedEmpIds = new Set(routingForm.value.routes.map(r => Number(r.empresa_destino_id)));
+      const nextComp = routingAvailableCompanies.value.find(c => !usedEmpIds.has(Number(c.id))) || routingAvailableCompanies.value[0];
+      if (!nextComp) return;
+      const firstSuc = nextComp.sucursales?.[0]?.id || 0;
+      routingForm.value.routes.push({
+        empresa_destino_id: Number(nextComp.id),
+        sucursal_destino_id: Number(firstSuc),
+        ids_text: ''
+      });
+      routingActiveRuleIdx.value = routingForm.value.routes.length - 1;
+    }
+
+    function removeRoutingRule(idx) {
+      routingForm.value.routes.splice(idx, 1);
+      if (routingActiveRuleIdx.value >= routingForm.value.routes.length) {
+        routingActiveRuleIdx.value = Math.max(0, routingForm.value.routes.length - 1);
+      }
+    }
+
+    function onRoutingCompanyChange(rule) {
+      const sucs = getCompanyBranchesForRouting(rule.empresa_destino_id);
+      rule.sucursal_destino_id = sucs[0]?.id ? Number(sucs[0].id) : 0;
+    }
+
+    function toggleDetectedIdIntoActiveRule(code) {
+      if (!routingForm.value.es_compartido) return;
+      if (!routingForm.value.routes.length) {
+        addRoutingRule();
+      }
+      const idx = Math.min(routingActiveRuleIdx.value, routingForm.value.routes.length - 1);
+      const rule = routingForm.value.routes[idx];
+      if (!rule) return;
+      const current = parseRouteIdsPreview(rule.ids_text);
+      const strCode = String(code).trim();
+      const pos = current.indexOf(strCode);
+      if (pos >= 0) {
+        current.splice(pos, 1);
+      } else {
+        // Si estaba asignado en otra regla, avisar en lugar de duplicar
+        const assignedTo = routingAssignedIdMap.value.get(strCode);
+        if (assignedTo) {
+          emit('toast', `El ID #${strCode} ya está asignado a ${assignedTo}.`, 'error');
+          return;
+        }
+        current.push(strCode);
+      }
+      rule.ids_text = current.join(', ');
+    }
+
+    async function openRoutingModal(dev) {
+      if (!dev || dev.is_shared_readonly) return;
+      routingDevice.value = dev;
+      routingLoading.value = true;
+      routingSaving.value = false;
+      routingActiveRuleIdx.value = 0;
+      isRoutingModalOpen.value = true;
+      try {
+        const res = await fetch(`/api/devices/${dev.id}/routing`);
+        const data = await res.json();
+        if (!res.ok) {
+          emit('toast', data.detail || 'No se pudo cargar la configuración de empresas', 'error');
+          isRoutingModalOpen.value = false;
+          return;
+        }
+        routingOwnerCompanyName.value = data.empresa_nombre || 'Empresa principal';
+        routingAvailableCompanies.value = Array.isArray(data.available_companies) ? data.available_companies : [];
+        routingDetectedIds.value = Array.isArray(data.detected_ids) ? data.detected_ids : [];
+        routingForm.value = {
+          es_compartido: Boolean(data.es_compartido),
+          politica_no_asignados: data.politica_no_asignados || 'EMPRESA_BASE',
+          routes: (Array.isArray(data.routes) ? data.routes : []).map(r => ({
+            empresa_destino_id: Number(r.empresa_destino_id),
+            sucursal_destino_id: Number(r.sucursal_destino_id),
+            ids_text: r.ids_text || (Array.isArray(r.ids) ? r.ids.join(', ') : '')
+          }))
+        };
+        if (routingForm.value.es_compartido && !routingForm.value.routes.length && routingAvailableCompanies.value.length) {
+          addRoutingRule();
+        }
+      } catch (e) {
+        emit('toast', 'Error de red al cargar configuración de empresas', 'error');
+        isRoutingModalOpen.value = false;
+      } finally {
+        routingLoading.value = false;
+      }
+    }
+
+    function toggleRoutingEnabled() {
+      routingForm.value.es_compartido = !routingForm.value.es_compartido;
+      if (routingForm.value.es_compartido && !routingForm.value.routes.length && routingAvailableCompanies.value.length) {
+        addRoutingRule();
+      }
+    }
+
+    function closeRoutingModal() {
+      if (routingSaving.value) return;
+      isRoutingModalOpen.value = false;
+      routingDevice.value = null;
+    }
+
+    async function saveRoutingConfig() {
+      if (!routingDevice.value || !canSaveRouting.value) return;
+      routingSaving.value = true;
+      try {
+        const res = await fetch(`/api/devices/${routingDevice.value.id}/routing`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            es_compartido: Boolean(routingForm.value.es_compartido),
+            politica_no_asignados: routingForm.value.politica_no_asignados,
+            routes: routingForm.value.routes.map(r => ({
+              empresa_destino_id: Number(r.empresa_destino_id),
+              sucursal_destino_id: Number(r.sucursal_destino_id),
+              ids_text: r.ids_text || ''
+            }))
+          })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          emit('toast', routingForm.value.es_compartido
+            ? `Ruteo multi-empresa guardado para '${routingDevice.value.nombre}'.`
+            : `Reloj '${routingDevice.value.nombre}' configurado en modo estándar (una sola empresa).`);
+          isRoutingModalOpen.value = false;
+          routingDevice.value = null;
+          emit('refresh');
+        } else {
+          emit('toast', data.detail || 'No se pudo guardar el ruteo multi-empresa', 'error');
+        }
+      } catch (e) {
+        emit('toast', 'Error de red al guardar configuración de empresas', 'error');
+      } finally {
+        routingSaving.value = false;
+      }
+    }
+
     expose({
       openAddModal
     });
@@ -418,6 +641,29 @@ export default {
       isGuideModalOpen,
       guideDevice,
       busyDeviceId,
+      isRoutingModalOpen,
+      routingDevice,
+      routingLoading,
+      routingSaving,
+      routingOwnerCompanyName,
+      routingAvailableCompanies,
+      routingDetectedIds,
+      routingActiveRuleIdx,
+      routingForm,
+      routingAssignedIdMap,
+      routingDuplicateConflicts,
+      canSaveRouting,
+      parseRouteIdsPreview,
+      getCompanyBranchesForRouting,
+      getCompanyNameForRouting,
+      addRoutingRule,
+      removeRoutingRule,
+      onRoutingCompanyChange,
+      toggleDetectedIdIntoActiveRule,
+      openRoutingModal,
+      toggleRoutingEnabled,
+      closeRoutingModal,
+      saveRoutingConfig,
       isSecurityModalOpen,
       securityMode,
       securityDevice,
@@ -532,6 +778,18 @@ export default {
                 <div class="flex items-center gap-2 flex-wrap">
                   <h3 class="text-base font-bold text-charcoal-900 tracking-tight break-words">{{ dev.nombre }}</h3>
                   <span v-if="dev.sucursal_nombre" class="text-[11px] sm:text-xs font-semibold px-2.5 py-0.5 sm:py-1 rounded-full bg-charcoal-100 text-charcoal-700">{{ dev.sucursal_nombre }}</span>
+                  <span v-if="dev.is_shared_readonly" class="text-[11px] sm:text-xs font-semibold px-2.5 py-0.5 sm:py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/80 inline-flex items-center gap-1">
+                    <i class="ph ph-buildings text-xs"></i>
+                    <span>Compartido desde {{ dev.owner_empresa_nombre }}</span>
+                  </span>
+                  <span v-if="dev.is_shared_readonly" class="text-[11px] sm:text-xs font-semibold px-2 py-0.5 sm:py-1 rounded-full bg-charcoal-100 text-charcoal-600 inline-flex items-center gap-1">
+                    <i class="ph ph-lock-simple text-xs"></i>
+                    <span>Solo lectura</span>
+                  </span>
+                  <span v-else-if="dev.es_compartido && dev.shared_companies_count > 0" class="text-[11px] sm:text-xs font-semibold px-2.5 py-0.5 sm:py-1 rounded-full bg-[#18181B] text-white inline-flex items-center gap-1">
+                    <i class="ph ph-buildings text-xs"></i>
+                    <span>Multi-empresa (+{{ dev.shared_companies_count }})</span>
+                  </span>
                   <span class="text-[11px] sm:text-xs mono-code font-semibold uppercase tracking-wider text-charcoal-400">{{ dev.marca || 'HIKVISION' }}</span>
                 </div>
                 <p class="text-xs sm:text-sm text-charcoal-600 break-words">{{ dev.area_asignada }} • {{ dev.ubicacion }}</p>
@@ -578,7 +836,7 @@ export default {
                   </button>
                 </div>
               </div>
-              <div class="space-y-1 sm:col-span-2 min-w-0">
+              <div v-if="!dev.is_shared_readonly" class="space-y-1 sm:col-span-2 min-w-0">
                 <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">
                   {{ (dev.marca || 'HIKVISION') === 'ZKTECO' ? 'Serial ADMS' : 'Token de enlace' }}
                 </span>
@@ -597,12 +855,59 @@ export default {
                   </button>
                 </div>
               </div>
+
+              <!-- Resumen Multi-Empresa en reloj propio -->
+              <div v-if="!dev.is_shared_readonly && dev.es_compartido" class="space-y-1.5 sm:col-span-2 min-w-0 pt-2 border-t border-charcoal-200/70">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400">Ruteo Multi-Empresa</span>
+                  <span class="text-[11px] text-charcoal-500">
+                    {{ dev.politica_no_asignados === 'IGNORAR' ? 'No asignados: Ignorar' : 'No asignados: Empresa principal' }}
+                  </span>
+                </div>
+                <div v-if="dev.shared_companies_summary && dev.shared_companies_summary.length" class="flex flex-wrap gap-1.5">
+                  <span
+                    v-for="(sc, idx) in dev.shared_companies_summary"
+                    :key="idx"
+                    class="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-white border border-charcoal-200 text-charcoal-700 inline-flex items-center gap-1.5">
+                    <span>{{ sc.empresa_nombre }}<span v-if="sc.sucursal_nombre" class="text-charcoal-400 font-normal"> · {{ sc.sucursal_nombre }}</span></span>
+                    <span class="mono-code text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-charcoal-100 text-charcoal-800">{{ sc.ids_count }} ID{{ sc.ids_count === 1 ? '' : 's' }}</span>
+                  </span>
+                </div>
+                <p v-else class="text-xs text-charcoal-500">Modo multi-empresa activo sin empresas secundarias asignadas.</p>
+              </div>
+
+              <!-- IDs asignados en reloj compartido (solo lectura) -->
+              <div v-if="dev.is_shared_readonly" class="space-y-1.5 sm:col-span-2 min-w-0 pt-2 border-t border-charcoal-200/70">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">
+                  IDs del reloj asignados a esta empresa ({{ dev.assigned_ids_count || 0 }})
+                </span>
+                <div v-if="dev.assigned_ids && dev.assigned_ids.length" class="flex flex-wrap gap-1.5">
+                  <span
+                    v-for="cid in dev.assigned_ids.slice(0, 18)"
+                    :key="cid"
+                    class="text-[11px] font-bold mono-code px-2 py-0.5 rounded-lg bg-white border border-charcoal-200 text-charcoal-800">
+                    #{{ cid }}
+                  </span>
+                  <span
+                    v-if="dev.assigned_ids.length > 18"
+                    class="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-charcoal-100 text-charcoal-600">
+                    +{{ dev.assigned_ids.length - 18 }} más
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
 
-          <!-- Action Buttons: 2 arriba + 1 abajo en móvil, fila en >=640px -->
-          <div class="pt-4 sm:pt-5 border-t border-charcoal-100 grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-3">
-            <div class="contents sm:flex sm:items-center sm:gap-2.5">
+          <!-- Action Buttons: solo lectura para compartidos, acciones completas para propios -->
+          <div v-if="dev.is_shared_readonly" class="pt-4 sm:pt-5 border-t border-charcoal-100 flex items-center justify-between gap-3 text-xs text-charcoal-500">
+            <span class="flex items-center gap-2 min-w-0">
+              <i class="ph ph-lock-simple text-sm text-charcoal-400 shrink-0"></i>
+              <span class="truncate">Administrado desde <b class="text-charcoal-700">{{ dev.owner_empresa_nombre }}</b> (solo lectura)</span>
+            </span>
+          </div>
+
+          <div v-else class="pt-4 sm:pt-5 border-t border-charcoal-100 grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-3">
+            <div class="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2">
               <button
                 type="button"
                 @click="openSetupGuide(dev)"
@@ -616,6 +921,16 @@ export default {
                 class="min-h-[44px] sm:min-h-0 px-3 sm:px-4 py-2.5 rounded-2xl sm:rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer">
                 <i class="ph ph-pencil-simple text-base shrink-0"></i>
                 <span>Editar</span>
+              </button>
+              <button
+                type="button"
+                @click="openRoutingModal(dev)"
+                class="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-0 px-3 sm:px-4 py-2.5 rounded-2xl sm:rounded-full text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer"
+                :class="dev.es_compartido
+                  ? 'bg-[#18181B] hover:bg-black text-white'
+                  : 'bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800'">
+                <i class="ph ph-buildings text-base shrink-0"></i>
+                <span>Empresas</span>
               </button>
             </div>
 
@@ -934,6 +1249,192 @@ export default {
                 class="w-full h-11 px-3.5 rounded-xl border border-charcoal-200 mono-code tracking-widest text-center font-bold focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
           </div>
+        </div>
+      </ModalBase>
+
+      <!-- MODAL: CONFIGURACIÓN MULTI-EMPRESA DEL RELOJ -->
+      <ModalBase
+        v-if="isRoutingModalOpen && routingDevice"
+        :title="'Empresas del Reloj — ' + routingDevice.nombre"
+        subtitle="Enruta IDs dados de alta en este reloj físico hacia otras empresas de tu cuenta sin conflictos con áreas."
+        :confirmLabel="routingSaving ? 'Guardando...' : 'Guardar Configuración'"
+        :confirmDisabled="!canSaveRouting"
+        size="xl"
+        @close="closeRoutingModal"
+        @confirm="saveRoutingConfig">
+
+        <div v-if="routingLoading" class="py-10 text-center text-xs text-charcoal-500">
+          Cargando configuración de empresas...
+        </div>
+
+        <div v-else class="space-y-4 text-xs">
+          <!-- Toggle principal: modo normal vs multi-empresa -->
+          <div
+            @click="toggleRoutingEnabled"
+            class="p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-4 select-none"
+            :class="routingForm.es_compartido ? 'bg-offwhite border-charcoal-900' : 'bg-offwhite border-charcoal-200 hover:border-charcoal-300'">
+            <div class="space-y-0.5 min-w-0">
+              <p class="font-bold text-charcoal-900 text-xs sm:text-sm">Este reloj checa para más de una empresa</p>
+              <p class="text-[11px] text-charcoal-500 leading-relaxed">
+                Por defecto todas las checadas se registran en <b>{{ routingOwnerCompanyName }}</b>. Al activarlo podrás asignar IDs del reloj que se enviarán únicamente a otras empresas de tu cuenta.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="routingForm.es_compartido"
+              class="w-11 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer"
+              :class="routingForm.es_compartido ? 'bg-[#18181B]' : 'bg-charcoal-300'">
+              <span
+                class="block w-5 h-5 rounded-full bg-white shadow-xs transition-transform absolute top-0.5 left-0.5"
+                :class="routingForm.es_compartido ? 'translate-x-5' : 'translate-x-0'"></span>
+            </button>
+          </div>
+
+          <template v-if="routingForm.es_compartido">
+            <!-- Política para IDs no asignados -->
+            <div class="space-y-2">
+              <label class="block font-bold text-charcoal-800">¿Qué hacer con los IDs que no estén en ninguna lista?</label>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  @click="routingForm.politica_no_asignados = 'EMPRESA_BASE'"
+                  class="p-3 rounded-2xl border text-left transition-all cursor-pointer"
+                  :class="routingForm.politica_no_asignados !== 'IGNORAR' ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-offwhite text-charcoal-800 border-charcoal-200 hover:bg-white'">
+                  <div class="font-bold text-xs">Enviar a {{ routingOwnerCompanyName }}</div>
+                  <div class="text-[10px]" :class="routingForm.politica_no_asignados !== 'IGNORAR' ? 'text-charcoal-300' : 'text-charcoal-500'">Comportamiento recomendado por defecto</div>
+                </button>
+                <button
+                  type="button"
+                  @click="routingForm.politica_no_asignados = 'IGNORAR'"
+                  class="p-3 rounded-2xl border text-left transition-all cursor-pointer"
+                  :class="routingForm.politica_no_asignados === 'IGNORAR' ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-offwhite text-charcoal-800 border-charcoal-200 hover:bg-white'">
+                  <div class="font-bold text-xs">Ignorar checada</div>
+                  <div class="text-[10px]" :class="routingForm.politica_no_asignados === 'IGNORAR' ? 'text-charcoal-300' : 'text-charcoal-500'">Solo se aceptan IDs asignados explícitamente</div>
+                </button>
+              </div>
+            </div>
+
+            <!-- Sin otras empresas disponibles -->
+            <div v-if="!routingAvailableCompanies.length" class="p-4 rounded-2xl bg-offwhite border border-charcoal-200 text-charcoal-600 flex items-start gap-3">
+              <i class="ph ph-info text-lg text-charcoal-400 shrink-0 mt-0.5"></i>
+              <p class="leading-relaxed">
+                Aún no tienes otras empresas registradas bajo tu cuenta. Crea o administra otra empresa desde el selector superior para poder asignarle IDs de este reloj.
+              </p>
+            </div>
+
+            <!-- Lista de reglas por empresa -->
+            <div v-else class="space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <label class="font-bold text-charcoal-800">Empresas secundarias e IDs del reloj</label>
+                <button
+                  type="button"
+                  @click="addRoutingRule"
+                  class="px-3 py-1.5 rounded-full bg-charcoal-100 hover:bg-charcoal-200 text-charcoal-800 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                  <i class="ph ph-plus-circle text-sm"></i>
+                  <span>Agregar Empresa</span>
+                </button>
+              </div>
+
+              <!-- Alerta de IDs duplicados -->
+              <div v-if="routingDuplicateConflicts.length" class="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2.5">
+                <i class="ph ph-warning-circle text-base text-rose-600 shrink-0 mt-0.5"></i>
+                <div class="space-y-0.5">
+                  <p class="font-bold">Hay IDs asignados a más de una empresa:</p>
+                  <p class="text-[11px]">{{ routingDuplicateConflicts.join(' · ') }}</p>
+                </div>
+              </div>
+
+              <div v-if="!routingForm.routes.length" class="p-4 rounded-2xl bg-offwhite border border-dashed border-charcoal-300 text-center text-charcoal-500">
+                Haz clic en <b>Agregar Empresa</b> para asignar IDs del reloj a otra empresa.
+              </div>
+
+              <div
+                v-for="(rule, idx) in routingForm.routes"
+                :key="idx"
+                @click="routingActiveRuleIdx = idx"
+                class="p-4 rounded-2xl border space-y-3 transition-colors"
+                :class="routingActiveRuleIdx === idx ? 'bg-white border-charcoal-900 shadow-xs' : 'bg-offwhite border-charcoal-200'">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label class="block font-bold text-charcoal-700 mb-1">Empresa Destino</label>
+                    <select
+                      v-model.number="rule.empresa_destino_id"
+                      @change="onRoutingCompanyChange(rule)"
+                      class="w-full h-10 px-3 rounded-xl border border-charcoal-200 bg-white">
+                      <option v-for="c in routingAvailableCompanies" :key="c.id" :value="c.id">{{ c.nombre }}</option>
+                    </select>
+                  </div>
+                  <div class="flex items-end gap-2">
+                    <div class="flex-1 min-w-0">
+                      <label class="block font-bold text-charcoal-700 mb-1">Sucursal Destino</label>
+                      <select
+                        v-model.number="rule.sucursal_destino_id"
+                        class="w-full h-10 px-3 rounded-xl border border-charcoal-200 bg-white">
+                        <option v-for="s in getCompanyBranchesForRouting(rule.empresa_destino_id)" :key="s.id" :value="s.id">{{ s.nombre }}</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      @click.stop="removeRoutingRule(idx)"
+                      title="Quitar empresa"
+                      class="h-10 w-10 rounded-xl bg-white hover:bg-rose-50 border border-charcoal-200 hover:border-rose-200 text-charcoal-500 hover:text-rose-600 flex items-center justify-center shrink-0 cursor-pointer transition-colors">
+                      <i class="ph ph-trash text-base"></i>
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-1">
+                    <label class="font-bold text-charcoal-700">IDs dados de alta en el reloj (separados por comas)</label>
+                    <span class="mono-code text-[11px] font-semibold text-charcoal-500">
+                      {{ parseRouteIdsPreview(rule.ids_text).length }} ID{{ parseRouteIdsPreview(rule.ids_text).length === 1 ? '' : 's' }}
+                    </span>
+                  </div>
+                  <input
+                    v-model="rule.ids_text"
+                    type="text"
+                    placeholder="Ej: 130, 140, 200-210"
+                    class="w-full h-10 px-3.5 rounded-xl border border-charcoal-200 bg-white mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+                  <p class="text-[10px] text-charcoal-400 mt-1">
+                    Puedes escribir IDs exactos separados por comas (ej. <span class="mono-code">130, 140</span>) o rangos (ej. <span class="mono-code">200-210</span>).
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Lista rápida de IDs detectados en este reloj -->
+            <div v-if="routingDetectedIds.length && routingAvailableCompanies.length" class="p-3.5 rounded-2xl bg-offwhite border border-charcoal-200 space-y-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="font-bold text-charcoal-800 flex items-center gap-1.5">
+                  <i class="ph ph-list-numbers text-sm text-charcoal-500"></i>
+                  <span>IDs detectados en este reloj ({{ routingDetectedIds.length }})</span>
+                </span>
+                <span class="text-[11px] text-charcoal-500">
+                  Haz clic en un ID para agregarlo o quitarlo de la empresa seleccionada arriba
+                </span>
+              </div>
+              <div class="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pt-0.5">
+                <button
+                  v-for="item in routingDetectedIds"
+                  :key="item.codigo_empleado"
+                  type="button"
+                  @click="toggleDetectedIdIntoActiveRule(item.codigo_empleado)"
+                  class="px-2.5 py-1 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                  :class="routingAssignedIdMap.has(item.codigo_empleado)
+                    ? 'bg-[#18181B] text-white border-[#18181B]'
+                    : 'bg-white text-charcoal-700 border-charcoal-200 hover:border-charcoal-400'">
+                  <span class="mono-code font-bold">#{{ item.codigo_empleado }}</span>
+                  <span class="truncate max-w-[140px]" :class="routingAssignedIdMap.has(item.codigo_empleado) ? 'text-charcoal-200' : 'text-charcoal-500'">{{ item.nombre }}</span>
+                  <span
+                    v-if="routingAssignedIdMap.has(item.codigo_empleado)"
+                    class="text-[10px] px-1.5 py-0.2 rounded-full bg-white/15 text-white">
+                    {{ routingAssignedIdMap.get(item.codigo_empleado) }}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </template>
         </div>
       </ModalBase>
 

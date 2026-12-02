@@ -1151,6 +1151,14 @@ async def receive_hikvision_webhook(request: Request, webhook_token: Optional[st
     dt_str = event_data.get("dateTime") or event_data.get("time") or datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S-06:00")
     serial_no = safe_int(event_data.get("serialNo")) or None
 
+    target = db.resolve_clock_target(clock, str(emp_no))
+    if target is None:
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={"status": "success", "inserted": False, "note": "ignored_unassigned_id"}
+        )
+    target_emp_id, target_suc_id = target
+
     result = db.record_checkin(
         serial_no=serial_no,
         emp_no=str(emp_no),
@@ -1159,8 +1167,8 @@ async def receive_hikvision_webhook(request: Request, webhook_token: Optional[st
         sub_event_type=sub_type,
         fecha_hora=dt_str,
         reloj_nombre=clock["nombre"],
-        empresa_id=clock["empresa_id"],
-        sucursal_id=clock["sucursal_id"],
+        empresa_id=target_emp_id,
+        sucursal_id=target_suc_id,
         reloj_id=clock["id"],
         foto_captura=photo_filename
     )
@@ -1311,7 +1319,18 @@ async def api_simulate_clock_push(
         else:
             emp_no = "1"
             nombre = "Colaborador Demo"
+    clk_dict = dict(clk)
     conn.close()
+
+    target = db.resolve_clock_target(clk_dict, emp_no)
+    if target is None:
+        return {
+            "ok": True,
+            "status": "success",
+            "ignored": True,
+            "message": f"Checada de #{emp_no} ignorada por política del reloj compartido '{clk_dict['nombre']}'."
+        }
+    target_emp_id, target_suc_id = target
 
     now_iso = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S-06:00")
     res = db.record_checkin(
@@ -1321,16 +1340,16 @@ async def api_simulate_clock_push(
         tipo_evento="AccessControllerEvent",
         sub_event_type=sub_type,
         fecha_hora=now_iso,
-        reloj_nombre=clk["nombre"],
-        empresa_id=clk["empresa_id"],
-        sucursal_id=clk["sucursal_id"],
-        reloj_id=clk["id"]
+        reloj_nombre=clk_dict["nombre"],
+        empresa_id=target_emp_id,
+        sucursal_id=target_suc_id,
+        reloj_id=clk_dict["id"]
     )
     return {
         "ok": True,
         "status": "success",
         "record": res,
-        "message": f"Evento Push recibido desde '{clk['nombre']}' para #{emp_no} ({res.get('nombre')})."
+        "message": f"Evento Push recibido desde '{clk_dict['nombre']}' para #{emp_no} ({res.get('nombre')})."
     }
 
 
@@ -1342,9 +1361,11 @@ def _enrich_reloj(
     r: Any,
     request: Optional[Request] = None,
     branches_map: Optional[Dict[int, str]] = None,
-    records_counts_map: Optional[Dict[int, int]] = None
+    records_counts_map: Optional[Dict[int, int]] = None,
+    routing_summaries: Optional[Dict[int, Dict[str, Any]]] = None
 ) -> Dict[str, Any]:
     d = dict(r)
+    shared_meta = d.pop("_shared_meta", None)
     base_srv = get_server_base_url(request)
     marca = (d.get("marca") or "HIKVISION").strip().upper()
     token = d.get("webhook_token") or "hik_default"
@@ -1358,8 +1379,29 @@ def _enrich_reloj(
         d["webhook_path"] = f"/api/v1/webhooks/hikvision/{token}"
         d["webhook_url"] = f"{base_srv}/api/v1/webhooks/hikvision/{token}"
     d["ultimo_contacto"] = d.get("ultima_sincronizacion") or "Sin actualizaciones"
-    if branches_map is not None:
-        d["sucursal_nombre"] = branches_map.get(int(d.get("sucursal_id") or 0), "")
+    d["es_compartido"] = bool(int(d.get("es_compartido") or 0))
+    d["politica_no_asignados"] = str(d.get("politica_no_asignados") or "EMPRESA_BASE").strip().upper()
+
+    if shared_meta:
+        d["is_shared_readonly"] = True
+        d["owner_empresa_nombre"] = shared_meta.get("owner_empresa_nombre", "Empresa Principal")
+        d["assigned_ids"] = shared_meta.get("assigned_ids", [])
+        d["assigned_ids_count"] = int(shared_meta.get("assigned_ids_count") or 0)
+        d["sucursal_nombre"] = shared_meta.get("dest_sucursal_nombre") or (
+            branches_map.get(int(shared_meta.get("dest_sucursal_id") or 0), "") if branches_map else ""
+        )
+        # No exponer credenciales/token de enlace a empresas secundarias en solo lectura
+        d["webhook_token"] = ""
+        d["webhook_url"] = ""
+    else:
+        d["is_shared_readonly"] = False
+        if branches_map is not None:
+            d["sucursal_nombre"] = branches_map.get(int(d.get("sucursal_id") or 0), "")
+        r_sum = (routing_summaries or {}).get(int(d.get("id") or 0))
+        d["shared_companies_count"] = int(r_sum["shared_companies_count"]) if r_sum else 0
+        d["shared_ids_count"] = int(r_sum["shared_ids_count"]) if r_sum else 0
+        d["shared_companies_summary"] = r_sum["shared_companies_summary"] if r_sum else []
+
     if records_counts_map is not None:
         real_cnt = int(records_counts_map.get(int(d.get("id") or 0), 0))
         d["records_count"] = real_cnt
@@ -1367,6 +1409,35 @@ def _enrich_reloj(
     else:
         d["records_count"] = int(d.get("total_eventos") or 0)
     return d
+
+
+def _list_enriched_devices_for_scope(
+    conn: Any,
+    request: Optional[Request],
+    emp_id: int,
+    suc_id: Optional[int],
+    branches_map: Dict[int, str],
+    records_counts_map: Dict[int, int]
+) -> List[Dict[str, Any]]:
+    conds = ["empresa_id = ?"]
+    params: List[Any] = [emp_id]
+    if suc_id:
+        conds.append("sucursal_id = ?")
+        params.append(suc_id)
+    own_rows = conn.execute(
+        f"SELECT * FROM relojes WHERE {' AND '.join(conds)} ORDER BY id ASC",
+        tuple(params)
+    ).fetchall()
+    own_ids = [int(r["id"]) for r in own_rows]
+    routing_summaries = db.get_clock_routing_summaries(own_ids, conn=conn)
+    enriched = [
+        _enrich_reloj(r, request, branches_map, records_counts_map, routing_summaries)
+        for r in own_rows
+    ]
+    shared_rows = db.get_shared_clocks_for_scope(emp_id, suc_id, conn=conn)
+    for sr in shared_rows:
+        enriched.append(_enrich_reloj(sr, request, branches_map, records_counts_map))
+    return enriched
 
 
 def _enrich_empleado(
@@ -1601,7 +1672,7 @@ async def api_dashboard_overview(
     ).fetchall()
     records_counts_map = {int(r["reloj_id"]): int(r["c"] or 0) for r in clk_cnt_rows}
 
-    relojes = [_enrich_reloj(r, request, branches_map, records_counts_map) for r in conn.execute(f"SELECT * FROM relojes WHERE {w_sql} ORDER BY id ASC", p_tup).fetchall()]
+    relojes = _list_enriched_devices_for_scope(conn, request, emp_id, suc_id, branches_map, records_counts_map)
     areas = [_enrich_area(r, conn, resolver, branches_map) for r in conn.execute(f"SELECT * FROM areas WHERE {w_sql} ORDER BY id ASC", p_tup).fetchall()]
     empleados = sorted(
         [_enrich_empleado(r, resolver, branches_map) for r in conn.execute(f"SELECT * FROM empleados WHERE {w_sql}", p_tup).fetchall()],
@@ -1610,10 +1681,7 @@ async def api_dashboard_overview(
 
     # Catálogos completos a nivel empresa para gestión cross-sucursal
     company_schedules = db.get_schedules_for_branch(emp_id, None, include_custom=False, conn=conn)
-    company_devices = [
-        _enrich_reloj(r, request, branches_map, records_counts_map)
-        for r in conn.execute("SELECT * FROM relojes WHERE empresa_id = ? ORDER BY id ASC", (emp_id,)).fetchall()
-    ]
+    company_devices = _list_enriched_devices_for_scope(conn, request, emp_id, None, branches_map, records_counts_map)
     company_areas = [
         _enrich_area(r, conn, resolver, branches_map)
         for r in conn.execute("SELECT * FROM areas WHERE empresa_id = ? ORDER BY id ASC", (emp_id,)).fetchall()
@@ -1734,9 +1802,49 @@ async def api_get_devices(
         (emp_id,)
     ).fetchall()
     records_counts_map = {int(r["reloj_id"]): int(r["c"] or 0) for r in clk_cnt_rows}
-    rows = [_enrich_reloj(r, request, branches_map, records_counts_map) for r in conn.execute(f"SELECT * FROM relojes WHERE {' AND '.join(conds)} ORDER BY id ASC", tuple(params)).fetchall()]
+    rows = _list_enriched_devices_for_scope(conn, request, emp_id, suc_id, branches_map, records_counts_map)
     conn.close()
     return {"status": "success", "devices": rows}
+
+
+@app.get("/api/devices/{device_id}/routing")
+async def api_get_device_routing(
+    device_id: int,
+    user: Dict[str, Any] = Depends(require_rh_active)
+):
+    """Obtiene la configuración multi-empresa, empresas elegibles e IDs detectados de un reloj."""
+    res = db.get_clock_routing_config(user["id"], device_id)
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=int(res.get("status_code") or 400),
+            detail=res.get("error") or "No se pudo consultar la configuración de empresas del reloj."
+        )
+    return {"status": "success", **res}
+
+
+@app.put("/api/devices/{device_id}/routing")
+async def api_save_device_routing(
+    device_id: int,
+    payload: Dict[str, Any] = Body(...),
+    user: Dict[str, Any] = Depends(require_rh_active)
+):
+    """Guarda la configuración multi-empresa (IDs del reloj -> empresa/sucursal destino)."""
+    es_compartido = bool(payload.get("es_compartido", False))
+    politica_no_asignados = str(payload.get("politica_no_asignados") or "EMPRESA_BASE").strip().upper()
+    routes = payload.get("routes") if isinstance(payload.get("routes"), list) else []
+    res = db.save_clock_routing_config(
+        user_id=user["id"],
+        device_id=device_id,
+        es_compartido=es_compartido,
+        politica_no_asignados=politica_no_asignados,
+        routes=routes
+    )
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=int(res.get("status_code") or 400),
+            detail=res.get("error") or "No se pudo guardar la configuración de empresas del reloj."
+        )
+    return {"status": "success", **res}
 
 
 @app.post("/api/devices")
