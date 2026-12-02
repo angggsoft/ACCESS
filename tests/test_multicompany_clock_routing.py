@@ -268,6 +268,46 @@ def run_tests():
             assert hik_own["shared_companies_count"] == 1
             assert hik_own["shared_ids_count"] == 5
 
+            # 9. Sincronización de historial previo (sync_history=True):
+            # La checada inicial de #130 (que había caído en Alpha antes de compartir el reloj)
+            # debe moverse a Beta y limpiar la ficha huérfana de #130 en Alpha.
+            r_sync = client.put(
+                f"/api/devices/{hik_id}/routing",
+                cookies=cookies_a,
+                json={
+                    "es_compartido": True,
+                    "politica_no_asignados": "EMPRESA_BASE",
+                    "sync_history": True,
+                    "routes": [{
+                        "empresa_destino_id": emp_beta,
+                        "sucursal_destino_id": suc_beta,
+                        "ids_text": "130, 140, 200-202"
+                    }]
+                }
+            )
+            assert r_sync.status_code == 200, r_sync.text
+            hs = r_sync.json().get("history_sync")
+            assert hs is not None and hs["moved_records"] == 1
+            assert hs["cleaned_orphan_employees"] == 1
+
+            conn = db.get_conn()
+            c_130_hik = conn.execute(
+                "SELECT empresa_id, sucursal_id FROM checadas WHERE reloj_id = ? AND codigo_empleado = '130'",
+                (hik_id,)
+            ).fetchone()
+            emp_130_alpha = conn.execute(
+                "SELECT id FROM empleados WHERE empresa_id = ? AND codigo_empleado = '130'",
+                (emp_alpha,)
+            ).fetchone()
+            emp_130_beta = conn.execute(
+                "SELECT id, nombre FROM empleados WHERE empresa_id = ? AND codigo_empleado = '130'",
+                (emp_beta,)
+            ).fetchone()
+            conn.close()
+            assert int(c_130_hik["empresa_id"]) == emp_beta and int(c_130_hik["sucursal_id"]) == suc_beta
+            assert emp_130_alpha is None
+            assert emp_130_beta is not None and emp_130_beta["nombre"] == "Carlos Beta"
+
             print("[OK] Todas las pruebas de relojes multi-empresa pasaron correctamente.")
         finally:
             db.DB_FILE = orig_db_file

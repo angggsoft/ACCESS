@@ -1828,16 +1828,18 @@ async def api_save_device_routing(
     payload: Dict[str, Any] = Body(...),
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
-    """Guarda la configuración multi-empresa (IDs del reloj -> empresa/sucursal destino)."""
+    """Guarda la configuración multi-empresa (IDs del reloj -> empresa/sucursal destino) y opcionalmente sincroniza historial previo."""
     es_compartido = bool(payload.get("es_compartido", False))
     politica_no_asignados = str(payload.get("politica_no_asignados") or "EMPRESA_BASE").strip().upper()
     routes = payload.get("routes") if isinstance(payload.get("routes"), list) else []
+    sync_history = bool(payload.get("sync_history", False))
     res = db.save_clock_routing_config(
         user_id=user["id"],
         device_id=device_id,
         es_compartido=es_compartido,
         politica_no_asignados=politica_no_asignados,
-        routes=routes
+        routes=routes,
+        sync_history=sync_history
     )
     if not res.get("ok"):
         raise HTTPException(

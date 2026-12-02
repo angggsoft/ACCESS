@@ -4907,12 +4907,220 @@ def get_clock_routing_config(user_id: int, device_id: int) -> Dict[str, Any]:
         conn.close()
 
 
+def sync_clock_routing_history(
+    device_id: int,
+    conn: Optional[DualConnection] = None
+) -> Dict[str, Any]:
+    """
+    Sincroniza el historial previo (`checadas` y `empleados`) de un reloj compartido
+    de acuerdo con sus reglas actuales en `reloj_rutas_empresa`:
+      - Mueve las checadas históricas de este `reloj_id` de cada ID asignado hacia su
+        `(empresa_destino_id, sucursal_destino_id)` (evitando duplicados exactos).
+      - Crea o fusiona la ficha del colaborador en la empresa destino (conservando nombre
+        y biometrías, y resolviendo su área válida en la sucursal destino).
+      - Si el colaborador queda sin ninguna checada en la empresa origen, limpia su ficha
+        huérfana para evitar fantasmas en reportes/listas.
+      - Si `politica_no_asignados == 'EMPRESA_BASE'` (o el reloj vuelve a modo estándar),
+        también devuelve a la empresa base las checadas de este reloj cuyos IDs ya no
+        estén asignados a otra empresa.
+    """
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_conn()
+    try:
+        cur = conn.cursor()
+        clk = cur.execute("SELECT * FROM relojes WHERE id = ?", (int(device_id),)).fetchone()
+        if not clk:
+            return {"ok": False, "moved_records": 0, "created_employees": 0, "cleaned_orphan_employees": 0}
+
+        owner_emp_id = int(clk["empresa_id"])
+        owner_suc_id = int(clk["sucursal_id"] or 1)
+        reloj_nombre = clk["nombre"] or "Terminal"
+        is_shared = bool(int(clk["es_compartido"] or 0))
+        policy = str(clk["politica_no_asignados"] or "EMPRESA_BASE").strip().upper()
+
+        route_map = get_clock_route_map(int(device_id), conn=conn) if is_shared else {}
+
+        # Encontrar todos los (codigo_empleado, empresa_id, sucursal_id) presentes en el historial de este reloj
+        distinct_groups = cur.execute(
+            """
+            SELECT DISTINCT codigo_empleado, empresa_id, sucursal_id
+            FROM checadas
+            WHERE reloj_id = ? AND codigo_empleado IS NOT NULL
+            """,
+            (int(device_id),)
+        ).fetchall()
+
+        moved_records = 0
+        created_employees = 0
+        cleaned_orphan_employees = 0
+        orphan_candidates: set = set()  # (source_emp_id, code)
+
+        for grp in distinct_groups:
+            code = str(grp["codigo_empleado"] or "").strip()
+            if not code:
+                continue
+            src_emp_id = int(grp["empresa_id"] or owner_emp_id)
+            src_suc_id = int(grp["sucursal_id"] or owner_suc_id)
+
+            if is_shared and code in route_map:
+                dest_emp_id, dest_suc_id = route_map[code]
+            elif (not is_shared) or (policy != "IGNORAR"):
+                dest_emp_id, dest_suc_id = owner_emp_id, owner_suc_id
+            else:
+                # Política IGNORAR: no reubicar historial no asignado
+                continue
+
+            if src_emp_id == dest_emp_id and src_suc_id == dest_suc_id:
+                continue
+
+            # 1. Asegurar ficha de empleado en la empresa destino
+            src_emp_row = cur.execute(
+                """
+                SELECT id, nombre, puesto, pin, tiene_huella, tiene_rostro, tiene_tarjeta, reloj_asignado
+                FROM empleados
+                WHERE empresa_id = ? AND codigo_empleado = ?
+                ORDER BY id ASC LIMIT 1
+                """,
+                (src_emp_id, code)
+            ).fetchone()
+
+            dest_emp_row = cur.execute(
+                """
+                SELECT id, nombre, area_nombre, tiene_huella, tiene_rostro, tiene_tarjeta
+                FROM empleados
+                WHERE empresa_id = ? AND codigo_empleado = ?
+                ORDER BY id ASC LIMIT 1
+                """,
+                (dest_emp_id, code)
+            ).fetchone()
+
+            if not dest_emp_row:
+                default_area = resolve_employee_area_by_rules(
+                    cur,
+                    empresa_id=dest_emp_id,
+                    sucursal_id=dest_suc_id,
+                    emp_no=code,
+                    reloj_id=int(device_id),
+                    reloj_nombre=reloj_nombre
+                )
+                sample_name = ""
+                if src_emp_row and src_emp_row["nombre"]:
+                    sample_name = str(src_emp_row["nombre"]).strip()
+                if not sample_name:
+                    c_name_row = cur.execute(
+                        "SELECT nombre FROM checadas WHERE reloj_id = ? AND empresa_id = ? AND codigo_empleado = ? ORDER BY id DESC LIMIT 1",
+                        (int(device_id), src_emp_id, code)
+                    ).fetchone()
+                    sample_name = str(c_name_row["nombre"]).strip() if (c_name_row and c_name_row["nombre"]) else f"Empleado #{code}"
+
+                puesto = (src_emp_row["puesto"] if (src_emp_row and src_emp_row["puesto"]) else "Colaborador")
+                pin = (src_emp_row["pin"] if (src_emp_row and src_emp_row["pin"]) else "")
+                fp = int(src_emp_row["tiene_huella"] or 0) if src_emp_row else 0
+                face = int(src_emp_row["tiene_rostro"] or 0) if src_emp_row else 0
+                card = int(src_emp_row["tiene_tarjeta"] or 0) if src_emp_row else 0
+
+                cur.execute(
+                    """
+                    INSERT INTO empleados (
+                        empresa_id, sucursal_id, codigo_empleado, nombre, area_nombre, puesto, turno,
+                        pin, tiene_huella, tiene_rostro, tiene_tarjeta, admin_ui, reloj_asignado, estado
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'Matutino', ?, ?, ?, ?, 0, ?, 'ACTIVO')
+                    """,
+                    (dest_emp_id, dest_suc_id, code, sample_name, default_area, puesto, pin, fp, face, card, reloj_nombre)
+                )
+                dest_area = default_area
+                dest_name = sample_name
+                created_employees += 1
+            else:
+                dest_area = dest_emp_row["area_nombre"] or "General"
+                dest_name = (dest_emp_row["nombre"] or "").strip() or f"Empleado #{code}"
+                if src_emp_row:
+                    src_name = (src_emp_row["nombre"] or "").strip()
+                    if is_default_employee_name(dest_name, code) and src_name and not is_default_employee_name(src_name, code):
+                        cur.execute("UPDATE empleados SET nombre = ? WHERE id = ?", (src_name, dest_emp_row["id"]))
+                        dest_name = src_name
+                    new_fp = 1 if (dest_emp_row["tiene_huella"] or src_emp_row["tiene_huella"]) else 0
+                    new_face = 1 if (dest_emp_row["tiene_rostro"] or src_emp_row["tiene_rostro"]) else 0
+                    new_card = 1 if (dest_emp_row["tiene_tarjeta"] or src_emp_row["tiene_tarjeta"]) else 0
+                    if (new_fp != dest_emp_row["tiene_huella"]) or (new_face != dest_emp_row["tiene_rostro"]) or (new_card != dest_emp_row["tiene_tarjeta"]):
+                        cur.execute(
+                            "UPDATE empleados SET tiene_huella = ?, tiene_rostro = ?, tiene_tarjeta = ? WHERE id = ?",
+                            (new_fp, new_face, new_card, dest_emp_row["id"])
+                        )
+
+            # 2. Mover checadas del grupo evitando duplicados exactos en destino
+            src_punches = cur.execute(
+                """
+                SELECT id, fecha_hora_evento
+                FROM checadas
+                WHERE reloj_id = ? AND empresa_id = ? AND sucursal_id = ? AND codigo_empleado = ?
+                """,
+                (int(device_id), src_emp_id, src_suc_id, code)
+            ).fetchall()
+
+            for p in src_punches:
+                dup = cur.execute(
+                    """
+                    SELECT id FROM checadas
+                    WHERE empresa_id = ? AND sucursal_id = ? AND codigo_empleado = ? AND fecha_hora_evento = ?
+                    LIMIT 1
+                    """,
+                    (dest_emp_id, dest_suc_id, code, p["fecha_hora_evento"])
+                ).fetchone()
+                if dup:
+                    cur.execute("DELETE FROM checadas WHERE id = ?", (p["id"],))
+                else:
+                    cur.execute(
+                        """
+                        UPDATE checadas
+                        SET empresa_id = ?, sucursal_id = ?, area = ?, nombre = ?
+                        WHERE id = ?
+                        """,
+                        (dest_emp_id, dest_suc_id, dest_area, dest_name, p["id"])
+                    )
+                moved_records += 1
+
+            if src_emp_id != dest_emp_id:
+                orphan_candidates.add((src_emp_id, code))
+
+        # 3. Limpiar fichas huérfanas en empresa origen si ya no tienen ninguna checada ahí
+        for src_emp_id, code in orphan_candidates:
+            rem = cur.execute(
+                "SELECT COUNT(*) AS c FROM checadas WHERE empresa_id = ? AND codigo_empleado = ?",
+                (src_emp_id, code)
+            ).fetchone()
+            if int(rem["c"] or 0) == 0:
+                cur.execute(
+                    "DELETE FROM empleados WHERE empresa_id = ? AND codigo_empleado = ?",
+                    (src_emp_id, code)
+                )
+                cleaned_orphan_employees += 1
+
+        if owns_conn:
+            conn.commit()
+        return {
+            "ok": True,
+            "moved_records": moved_records,
+            "created_employees": created_employees,
+            "cleaned_orphan_employees": cleaned_orphan_employees,
+        }
+    except Exception:
+        if owns_conn:
+            conn._conn.rollback()
+        raise
+    finally:
+        if owns_conn:
+            conn.close()
+
+
 def save_clock_routing_config(
     user_id: int,
     device_id: int,
     es_compartido: bool,
     politica_no_asignados: str,
-    routes: List[Dict[str, Any]]
+    routes: List[Dict[str, Any]],
+    sync_history: bool = False
 ) -> Dict[str, Any]:
     """
     Guarda la configuración de ruteo multi-empresa para un reloj.
@@ -5029,6 +5237,9 @@ def save_clock_routing_config(
                 """,
                 (int(device_id), code, dest_emp_id, dest_suc_id)
             )
+        history_sync = None
+        if sync_history:
+            history_sync = sync_clock_routing_history(int(device_id), conn=conn)
         conn.commit()
     except Exception:
         conn._conn.rollback()
@@ -5036,7 +5247,10 @@ def save_clock_routing_config(
     finally:
         conn.close()
 
-    return get_clock_routing_config(user_id, device_id)
+    res = get_clock_routing_config(user_id, device_id)
+    if history_sync is not None:
+        res["history_sync"] = history_sync
+    return res
 
 
 def resolve_employee_area_by_rules(

@@ -37,6 +37,7 @@ export default {
     const routingForm = ref({
       es_compartido: false,
       politica_no_asignados: 'EMPRESA_BASE',
+      sync_history: true,
       routes: []
     });
 
@@ -567,6 +568,7 @@ export default {
         routingForm.value = {
           es_compartido: Boolean(data.es_compartido),
           politica_no_asignados: data.politica_no_asignados || 'EMPRESA_BASE',
+          sync_history: true,
           routes: (Array.isArray(data.routes) ? data.routes : []).map(r => ({
             empresa_destino_id: Number(r.empresa_destino_id),
             sucursal_destino_id: Number(r.sucursal_destino_id),
@@ -607,6 +609,7 @@ export default {
           body: JSON.stringify({
             es_compartido: Boolean(routingForm.value.es_compartido),
             politica_no_asignados: routingForm.value.politica_no_asignados,
+            sync_history: Boolean(routingForm.value.sync_history),
             routes: routingForm.value.routes.map(r => ({
               empresa_destino_id: Number(r.empresa_destino_id),
               sucursal_destino_id: Number(r.sucursal_destino_id),
@@ -616,9 +619,14 @@ export default {
         });
         const data = await res.json();
         if (res.ok) {
-          emit('toast', routingForm.value.es_compartido
+          const hs = data.history_sync;
+          const syncNote = (hs && Number(hs.moved_records || 0) > 0)
+            ? ` Historial sincronizado: ${hs.moved_records} checadas reubicadas` +
+              (hs.created_employees > 0 ? `, ${hs.created_employees} colaboradores creados.` : '.')
+            : '';
+          emit('toast', (routingForm.value.es_compartido
             ? `Ruteo multi-empresa guardado para '${routingDevice.value.nombre}'.`
-            : `Reloj '${routingDevice.value.nombre}' configurado en modo estándar (una sola empresa).`);
+            : `Reloj '${routingDevice.value.nombre}' configurado en modo estándar (una sola empresa).`) + syncNote);
           isRoutingModalOpen.value = false;
           routingDevice.value = null;
           emit('refresh');
@@ -1435,6 +1443,17 @@ export default {
               </div>
             </div>
           </template>
+
+          <!-- Opción para sincronizar historial previo -->
+          <label class="flex items-start gap-2.5 p-3.5 rounded-2xl bg-offwhite border border-charcoal-200 cursor-pointer select-none">
+            <input v-model="routingForm.sync_history" type="checkbox" class="mt-0.5 rounded border-charcoal-300">
+            <div class="space-y-0.5 leading-snug">
+              <p class="font-bold text-charcoal-900">Sincronizar también el historial previo de este reloj</p>
+              <p class="text-[11px] text-charcoal-500">
+                Mueve automáticamente las checadas anteriores y fichas de los IDs asignados hacia su empresa destino, limpiando duplicados en la empresa origen.
+              </p>
+            </div>
+          </label>
         </div>
       </ModalBase>
 
