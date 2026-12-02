@@ -13,7 +13,7 @@ import datetime
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response, Depends, HTTPException, Body, status
