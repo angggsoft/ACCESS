@@ -42,6 +42,7 @@ export default {
     'open-new-branch',
     'close-new-branch',
     'submit-create-branch',
+    'delete-branch',
     'reapply-rules',
     'open-new-area',
     'edit-area',
@@ -234,17 +235,27 @@ export default {
                   <i v-if="comp.id === empresaId && suc.id === sucursalId" class="ph-fill ph-check-circle text-charcoal-900 text-base shrink-0"></i>
                 </div>
 
-                <div class="flex items-center justify-between pt-2 border-t border-charcoal-200/70">
+                <div class="flex items-center justify-between pt-2 border-t border-charcoal-200/70 gap-2">
                   <span class="text-[10px] mono-code text-charcoal-400">
                     {{ suc.codigo || 'SUC' }}
                   </span>
-                  <button
-                    type="button"
-                    @click.stop="$emit('configure-branch-areas', comp.id, suc.id)"
-                    class="text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer text-charcoal-600 hover:text-charcoal-900">
-                    <i class="ph ph-clock-user text-sm text-charcoal-400"></i>
-                    <span>Áreas y Turnos</span>
-                  </button>
+                  <div class="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      @click.stop="$emit('configure-branch-areas', comp.id, suc.id)"
+                      class="text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer text-charcoal-600 hover:text-charcoal-900">
+                      <i class="ph ph-clock-user text-sm text-charcoal-400"></i>
+                      <span>Áreas y Turnos</span>
+                    </button>
+                    <button
+                      v-if="comp.is_owner && (comp.sucursales || []).length > 1"
+                      type="button"
+                      @click.stop="$emit('delete-branch', comp, suc)"
+                      title="Eliminar sucursal"
+                      class="text-charcoal-400 hover:text-rose-600 cursor-pointer transition-colors p-1 rounded-lg hover:bg-rose-50">
+                      <i class="ph ph-trash text-sm"></i>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

@@ -44,6 +44,7 @@ export default {
     'open-new-branch',
     'close-new-branch',
     'submit-create-branch',
+    'delete-branch',
     'reapply-rules',
     'open-new-area',
     'edit-area',
@@ -249,13 +250,23 @@ export default {
                   <span class="text-[10px] mono-code text-charcoal-400 truncate">
                     {{ suc.codigo || 'SUC' }}
                   </span>
-                  <button
-                    type="button"
-                    @click.stop="$emit('configure-branch-areas', comp.id, suc.id)"
-                    class="min-h-[44px] px-3.5 rounded-xl bg-white border border-charcoal-200 hover:bg-charcoal-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer text-charcoal-800 shrink-0">
-                    <i class="ph ph-clock-user text-sm text-charcoal-500"></i>
-                    <span>Áreas y Turnos</span>
-                  </button>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      @click.stop="$emit('configure-branch-areas', comp.id, suc.id)"
+                      class="min-h-[44px] px-3.5 rounded-xl bg-white border border-charcoal-200 hover:bg-charcoal-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer text-charcoal-800 shrink-0">
+                      <i class="ph ph-clock-user text-sm text-charcoal-500"></i>
+                      <span>Áreas y Turnos</span>
+                    </button>
+                    <button
+                      v-if="comp.is_owner && (comp.sucursales || []).length > 1"
+                      type="button"
+                      @click.stop="$emit('delete-branch', comp, suc)"
+                      aria-label="Eliminar sucursal"
+                      class="min-h-[44px] min-w-[44px] rounded-xl bg-white border border-charcoal-200 hover:border-rose-200 hover:bg-rose-50 text-charcoal-500 hover:text-rose-600 inline-flex items-center justify-center cursor-pointer transition-colors">
+                      <i class="ph ph-trash text-base"></i>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

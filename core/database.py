@@ -2449,6 +2449,85 @@ def create_branch_for_company(empresa_id: int, nombre: str, ubicacion: str = "",
         conn.close()
 
 
+def delete_branch_for_company(user_id: int, branch_id: int) -> Dict[str, Any]:
+    """
+    Elimina de forma segura una sucursal de una empresa.
+    Reglas:
+      - Solo el propietario (OWNER) de la empresa puede eliminar sucursales.
+      - No se puede eliminar la única sucursal activa de la empresa.
+      - No se puede eliminar si tiene relojes, colaboradores, checadas o reglas de reloj compartido.
+      - Limpia sus áreas, horarios plantilla, bloques y settings en la misma transacción.
+    """
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        suc = cur.execute(
+            "SELECT id, empresa_id, nombre FROM sucursales WHERE id = ? AND COALESCE(activo, 1) = 1",
+            (int(branch_id),)
+        ).fetchone()
+        if not suc:
+            return {"ok": False, "status_code": 404, "error": "Sucursal no encontrada."}
+
+        emp_id = int(suc["empresa_id"])
+        if not is_company_owner(user_id, emp_id):
+            return {
+                "ok": False,
+                "status_code": 403,
+                "error": "Solo el administrador propietario (OWNER) de la empresa puede eliminar sucursales."
+            }
+
+        active_cnt = cur.execute(
+            "SELECT COUNT(*) AS c FROM sucursales WHERE empresa_id = ? AND COALESCE(activo, 1) = 1",
+            (emp_id,)
+        ).fetchone()
+        if int(active_cnt["c"] or 0) <= 1:
+            return {
+                "ok": False,
+                "status_code": 400,
+                "error": "No puedes eliminar la única sucursal activa de la empresa."
+            }
+
+        clocks_cnt = int(cur.execute("SELECT COUNT(*) AS c FROM relojes WHERE sucursal_id = ?", (int(branch_id),)).fetchone()["c"] or 0)
+        emps_cnt = int(cur.execute("SELECT COUNT(*) AS c FROM empleados WHERE sucursal_id = ?", (int(branch_id),)).fetchone()["c"] or 0)
+        checks_cnt = int(cur.execute("SELECT COUNT(*) AS c FROM checadas WHERE sucursal_id = ?", (int(branch_id),)).fetchone()["c"] or 0)
+        routes_cnt = int(cur.execute("SELECT COUNT(*) AS c FROM reloj_rutas_empresa WHERE sucursal_destino_id = ?", (int(branch_id),)).fetchone()["c"] or 0)
+
+        blockers: List[str] = []
+        if clocks_cnt > 0:
+            blockers.append(f"{clocks_cnt} reloj(es)")
+        if emps_cnt > 0:
+            blockers.append(f"{emps_cnt} colaborador(es)")
+        if checks_cnt > 0:
+            blockers.append(f"{checks_cnt} checada(s)")
+        if routes_cnt > 0:
+            blockers.append(f"{routes_cnt} regla(s) de reloj compartido")
+        if blockers:
+            return {
+                "ok": False,
+                "status_code": 400,
+                "error": f"No se puede eliminar '{suc['nombre']}' porque tiene {', '.join(blockers)} asociados. Reasígnalos o límpialos primero."
+            }
+
+        sched_rows = cur.execute("SELECT id FROM horarios WHERE sucursal_id = ?", (int(branch_id),)).fetchall()
+        for sr in sched_rows:
+            cur.execute("DELETE FROM horario_bloques WHERE horario_id = ?", (int(sr["id"]),))
+        cur.execute("DELETE FROM horarios WHERE sucursal_id = ?", (int(branch_id),))
+        cur.execute("DELETE FROM areas WHERE sucursal_id = ?", (int(branch_id),))
+        cur.execute("DELETE FROM sucursales WHERE id = ?", (int(branch_id),))
+        conn.commit()
+        return {
+            "ok": True,
+            "deleted_branch_id": int(branch_id),
+            "empresa_id": emp_id,
+            "nombre": suc["nombre"],
+        }
+    except Exception:
+        conn._conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def get_company_invitation_totp(user_id: int, empresa_id: int) -> Optional[Dict[str, Any]]:
     """
     Devuelve el Código de Invitación y la Clave Dinámica de 5 minutos (TOTP)

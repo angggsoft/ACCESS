@@ -357,6 +357,53 @@ export default {
       }
     }
 
+    async function deleteBranch(comp, suc) {
+      if (!comp || !suc || !comp.is_owner) return;
+      if ((comp.sucursales || []).length <= 1) {
+        emit('toast', 'No puedes eliminar la única sucursal activa de la empresa.', 'error');
+        return;
+      }
+      const clocksCnt = Number(suc.relojes_count || 0);
+      const empsCnt = Number(suc.empleados_count || 0);
+      if (clocksCnt > 0 || empsCnt > 0) {
+        const msg = `No se puede eliminar '${suc.nombre}' porque tiene ${clocksCnt} reloj(es) y ${empsCnt} colaborador(es) asociados.`;
+        feedback.value = { type: 'error', message: msg };
+        emit('toast', msg, 'error');
+        return;
+      }
+
+      const ok = await confirmDialog({
+        title: `¿Eliminar sucursal '${suc.nombre}'?`,
+        message: `Se eliminará la sucursal de '${comp.nombre}' junto con sus áreas y horarios plantilla vacíos.`,
+        detail: `Código: ${suc.codigo || 'SUC'}`,
+        variant: 'danger',
+        confirmLabel: 'Eliminar Sucursal'
+      });
+      if (!ok) return;
+
+      try {
+        const res = await fetch(`/api/branches/${suc.id}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (res.ok) {
+          emit('toast', data.message || `Sucursal '${suc.nombre}' eliminada.`);
+          const remaining = (comp.sucursales || []).filter(s => Number(s.id) !== Number(suc.id));
+          const fallbackSucId = Number(props.sucursalId) === Number(suc.id)
+            ? (remaining[0]?.id || 0)
+            : props.sucursalId;
+          emit('refresh-companies', {
+            empresaId: comp.id,
+            sucursalId: fallbackSucId
+          });
+        } else {
+          const errMsg = data.detail || 'No se pudo eliminar la sucursal.';
+          feedback.value = { type: 'error', message: errMsg };
+          emit('toast', errMsg, 'error');
+        }
+      } catch (e) {
+        emit('toast', 'Error de red al eliminar sucursal.', 'error');
+      }
+    }
+
     // ==========================================
     // SECCIÓN 2: ÁREAS, TURNOS Y DÍAS LABORALES
     // ==========================================
@@ -999,6 +1046,7 @@ export default {
       isAddingBranch,
       newBranchForm,
       submitCreateBranch,
+      deleteBranch,
       selectCompanyAndBranch,
       openNewBranchForCompany,
       configureBranchAreas,
@@ -1105,6 +1153,7 @@ export default {
         @open-new-branch="openNewBranchForCompany"
         @close-new-branch="isAddingBranch = false"
         @submit-create-branch="submitCreateBranch"
+        @delete-branch="deleteBranch"
         @reapply-rules="reapplyRules"
         @open-new-area="openNewArea"
         @edit-area="editArea"
@@ -1160,6 +1209,7 @@ export default {
         @open-new-branch="openNewBranchForCompany"
         @close-new-branch="isAddingBranch = false"
         @submit-create-branch="submitCreateBranch"
+        @delete-branch="deleteBranch"
         @reapply-rules="reapplyRules"
         @open-new-area="openNewArea"
         @edit-area="editArea"
