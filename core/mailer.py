@@ -539,7 +539,7 @@ def generate_report_html(
     """
     Genera una plantilla HTML ejecutiva alineada al diseño monocromático de ACCESS.
     """
-    now_str = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    now_str = db.now_mexico().strftime("%d/%m/%Y %H:%M:%S")
 
     # Tarjetas de KPI agrupadas en filas de máximo 4 tarjetas
     kpis_rows_html = ""
@@ -683,7 +683,7 @@ def generate_dashboard_summary_email_text(
         f"- Checadas válidas: {kpis.get('valid_checkins', 0)} (de {kpis.get('total_checkins', 0)} eventos)",
         f"- Colaboradores presentes: {kpis.get('present_employees', 0)} / {kpis.get('total_employees', 0)} ({kpis.get('coverage_pct', 0)}% cobertura)",
         f"- Incidencias: {kpis.get('total_retardos', 0)} retardo(s), {kpis.get('total_incompletos', 0)} incompleto(s), {kpis.get('total_faltas', 0)} falta(s)",
-        f"- Horas trabajadas: {kpis.get('total_horas', 0)}h | Relojes en línea: {kpis.get('relojes_online', 0)}/{kpis.get('relojes_total', 0)}",
+        f"- Horas trabajadas: {kpis.get('total_horas', 0)}h | Relojes registrados: {kpis.get('relojes_total', 0)}",
     ]
 
     if notes and notes.strip():
@@ -695,7 +695,7 @@ def generate_dashboard_summary_email_text(
             lines.append(
                 f"- {b.get('nombre', '')}: {b.get('valid_checkins', 0)} checadas | "
                 f"{b.get('present_employees', 0)}/{b.get('employees_count', 0)} presentes | "
-                f"{b.get('devices_online', 0)}/{b.get('devices_total', 0)} relojes"
+                f"{b.get('devices_total', 0)} reloj(es)"
             )
 
     if employee_rows:
@@ -735,7 +735,7 @@ def generate_dashboard_summary_email_html(
     Plantilla HTML ejecutiva para el reporte automático de Inicio por periodo,
     alineada a la línea de diseño limpia y monocromática del Dashboard de Inicio.
     """
-    now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
+    now_str = db.now_mexico().strftime("%d/%m/%Y %H:%M")
     esc = lambda v: html.escape(str(v if v is not None else ""))
     mono = "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 
@@ -753,7 +753,6 @@ def generate_dashboard_summary_email_html(
     tot_inc = int(kpis.get("total_incompletos") or 0)
     tot_fal = int(kpis.get("total_faltas") or 0)
     tot_hrs = kpis.get("total_horas", 0)
-    rel_on = int(kpis.get("relojes_online") or 0)
     rel_tot = int(kpis.get("relojes_total") or 0)
 
     ret_color = "#E11D48" if tot_ret > 0 else "#18181B"
@@ -779,7 +778,7 @@ def generate_dashboard_summary_email_html(
             {kpi_card(str(valid_chk), "Checadas", f"válidas · {period_label} ({total_chk} ev.)")}
             {kpi_card(str(present_emp), "Presentes", f"de {total_emp} empleados ({coverage_pct}%)")}
             {kpi_card(str(tot_ret), "Retardos", f"{tot_inc} incomp. · {tot_fal} faltas", ret_color)}
-            {kpi_card(f"{rel_on}/{rel_tot}", "Relojes", f"{tot_hrs}h trabajadas")}
+            {kpi_card(str(rel_tot), "Relojes", f"registrados · {tot_hrs}h trabajadas")}
         </tr>
     </table>
     """
@@ -798,13 +797,7 @@ def generate_dashboard_summary_email_html(
         b_cards_html = ""
         for idx, br in enumerate(by_branch):
             dev_tot = int(br.get("devices_total") or 0)
-            dev_on = int(br.get("devices_online") or 0)
-            if dev_tot == 0:
-                pill_bg, pill_fg = "#F4F4F5", "#71717A"
-            elif dev_on > 0:
-                pill_bg, pill_fg = "#ECFDF5", "#047857"
-            else:
-                pill_bg, pill_fg = "#FFF1F2", "#E11D48"
+            pill_bg, pill_fg = "#F4F4F5", "#52525B"
 
             b_cards_html += f"""
             <td style="padding: 4px; vertical-align: top;">
@@ -816,7 +809,7 @@ def generate_dashboard_summary_email_html(
                     </div>
                     <div style="margin-top: 6px;">
                         <span style="display: inline-block; background-color: {pill_bg}; color: {pill_fg}; font-size: 10px; font-weight: 700; font-family: {mono}; padding: 2px 8px; border-radius: 999px;">
-                            {dev_on}/{dev_tot} rel.
+                            {dev_tot} rel.
                         </span>
                     </div>
                 </div>

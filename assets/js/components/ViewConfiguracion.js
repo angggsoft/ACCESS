@@ -24,6 +24,7 @@ export default {
       operator_email: props.user?.email || '',
       username: props.user?.username || '',
       operator_shift: props.user?.shift || 'Oficina RH',
+      current_password: '',
       new_password: '',
       sound_alerts: true,
       auto_scroll: true,
@@ -117,6 +118,9 @@ export default {
           auto_scroll: form.value.auto_scroll ? '1' : '0',
           notify_unnamed_employees: form.value.notify_unnamed_employees ? '1' : '0'
         };
+        if (form.value.current_password) {
+          payload.current_password = form.value.current_password;
+        }
         if (form.value.new_password && form.value.new_password.trim()) {
           payload.new_password = form.value.new_password.trim();
         }
@@ -129,6 +133,7 @@ export default {
         const data = await res.json();
 
         if (res.ok) {
+          form.value.current_password = '';
           form.value.new_password = '';
           localStorage.setItem('quodo_access_user', form.value.operator_name);
           emit('update-user', data.user || {
@@ -444,6 +449,12 @@ export default {
               <label class="block text-xs font-bold text-charcoal-800 mb-1">Turno / Horario</label>
               <input v-model="form.operator_shift" type="text"
                 class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs focus:outline-none focus:ring-2 focus:ring-charcoal-900">
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-charcoal-800 mb-1">Contraseña Actual (para cambiar contraseña, correo o usuario)</label>
+              <input v-model="form.current_password" type="password" placeholder="Requerida solo para cambios de seguridad"
+                class="w-full min-h-[44px] sm:min-h-0 px-3.5 py-2.5 rounded-xl border border-charcoal-200 text-xs mono-code focus:outline-none focus:ring-2 focus:ring-charcoal-900">
             </div>
 
             <div>

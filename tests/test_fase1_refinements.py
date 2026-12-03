@@ -31,15 +31,15 @@ def test_unauthenticated_routes_return_401():
         assert r.status_code == 401, f"Expected 401 on {method} {url}, got {r.status_code}"
         print(f"OK: {method} {url} -> 401 Unauthorized")
 
-def test_webhooks_remain_public():
-    print("\n--- TEST 2: Webhooks del reloj deben ser accesibles sin autenticación ---")
+def test_webhooks_require_token_unless_legacy_enabled():
+    print("\n--- TEST 2: Webhooks Hikvision sin token deben retornar 401 por defecto ---")
     r_wh = client.post("/api/v1/webhooks/hikvision", data="invalid test payload", headers={"Content-Type": "text/plain"})
-    assert r_wh.status_code == 200, f"Expected 200 on webhook, got {r_wh.status_code}"
-    print("OK: POST /api/v1/webhooks/hikvision -> 200 OK (sin auth)")
+    assert r_wh.status_code == 401, f"Expected 401 on webhook without token, got {r_wh.status_code}"
+    print("OK: POST /api/v1/webhooks/hikvision -> 401 Unauthorized (token requerido)")
 
     r_isapi = client.post("/ISAPI/Event/notification/alertStream", data="test", headers={"Content-Type": "text/plain"})
-    assert r_isapi.status_code == 200, f"Expected 200 on ISAPI alertStream, got {r_isapi.status_code}"
-    print("OK: POST /ISAPI/Event/notification/alertStream -> 200 OK (sin auth)")
+    assert r_isapi.status_code == 401, f"Expected 401 on ISAPI alertStream without token, got {r_isapi.status_code}"
+    print("OK: POST /ISAPI/Event/notification/alertStream -> 401 Unauthorized (token requerido)")
 
 def test_login_and_authenticated_access():
     print("\n--- TEST 3: Login y acceso con sesión / cookie ---")

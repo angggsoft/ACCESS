@@ -2,10 +2,10 @@
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 import core.database as db
-from routers.common import require_rh_active
+from routers.common import enforce_rate_limit, require_rh_active
 
 router = APIRouter(tags=["Companies & Branches"])
 
@@ -75,6 +75,7 @@ async def api_get_company_invite_totp(
 
 @router.post("/api/companies/join")
 async def api_join_company(
+    request: Request,
     payload: Dict[str, Any] = Body(...),
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
@@ -83,6 +84,7 @@ async def api_join_company(
     1. El Código de Invitación de la empresa (ej. EMP-QUODO-01)
     2. La Clave Dinámica vigente de 6 dígitos (que rota cada 5 minutos)
     """
+    enforce_rate_limit(request, "company_join", 10, 600, extra_key=str(user["id"]))
     codigo = (payload.get("codigo_invitacion") or "").strip()
     clave = (payload.get("clave_dinamica") or "").strip()
 

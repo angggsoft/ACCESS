@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 import config
 import core.database as db
 import core.mailer as mailer
-from routers.common import get_server_base_url, require_auth
+from routers.common import enforce_rate_limit, get_server_base_url, require_auth
 
 router = APIRouter(tags=["Auth"])
 
@@ -18,6 +18,9 @@ router = APIRouter(tags=["Auth"])
 async def auth_login(request: Request, response: Response, payload: Dict[str, Any] = Body(...)):
     identifier = str(payload.get("email") or payload.get("username") or "").strip()
     password = str(payload.get("password") or "")
+    enforce_rate_limit(request, "login_ip", 30, 300)
+    if identifier:
+        enforce_rate_limit(request, "login_id", 10, 300, extra_key=identifier)
 
     auth_res = db.authenticate_user_detailed(identifier, password)
     if not auth_res.get("ok"):
@@ -48,6 +51,7 @@ async def auth_login(request: Request, response: Response, payload: Dict[str, An
 
 @router.post("/api/auth/register")
 async def auth_register(request: Request, payload: Dict[str, Any] = Body(...)):
+    enforce_rate_limit(request, "register", 5, 900)
     nombre = str(payload.get("nombre") or payload.get("name") or "").strip()
     email = str(payload.get("email") or "").strip()
     password = str(payload.get("password") or "")
@@ -117,8 +121,9 @@ async def auth_register(request: Request, payload: Dict[str, Any] = Body(...)):
 
 
 @router.post("/api/auth/register/resend")
-async def auth_register_resend(payload: Dict[str, Any] = Body(...)):
+async def auth_register_resend(request: Request, payload: Dict[str, Any] = Body(...)):
     email = str(payload.get("email") or "").strip().lower()
+    enforce_rate_limit(request, "register_resend", 5, 600, extra_key=email)
     sys_cfg = db.get_system_email_config(mask_password=False)
     if not sys_cfg.get("is_configured"):
         raise HTTPException(
@@ -169,6 +174,7 @@ async def auth_register_resend(payload: Dict[str, Any] = Body(...)):
 async def auth_register_verify(request: Request, payload: Dict[str, Any] = Body(...)):
     email = str(payload.get("email") or "").strip().lower()
     code = str(payload.get("code") or "").strip()
+    enforce_rate_limit(request, "register_verify", 10, 600, extra_key=email)
 
     res = db.verify_registration_email_code(email, code)
     if not res.get("ok"):
@@ -188,7 +194,7 @@ async def auth_register_verify(request: Request, payload: Dict[str, Any] = Body(
                     applicant_name=new_u["nombre"],
                     applicant_email=new_u["email"],
                     company_name=new_u.get("empresa_solicitada") or "Sin especificar",
-                    requested_at=new_u.get("created_at") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    requested_at=new_u.get("created_at") or db.now_mexico().strftime("%Y-%m-%d %H:%M:%S"),
                     admin_panel_url=admin_panel_url
                 )
                 text_body = (
@@ -219,8 +225,9 @@ async def auth_register_verify(request: Request, payload: Dict[str, Any] = Body(
 
 
 @router.post("/api/auth/forgot-password/request")
-async def auth_forgot_password_request(payload: Dict[str, Any] = Body(...)):
+async def auth_forgot_password_request(request: Request, payload: Dict[str, Any] = Body(...)):
     identifier = str(payload.get("identifier") or payload.get("email") or payload.get("username") or "").strip()
+    enforce_rate_limit(request, "forgot_request", 5, 900, extra_key=identifier)
     sys_cfg = db.get_system_email_config(mask_password=False)
     if not sys_cfg.get("is_configured"):
         raise HTTPException(
@@ -269,9 +276,10 @@ async def auth_forgot_password_request(payload: Dict[str, Any] = Body(...)):
 
 
 @router.post("/api/auth/forgot-password/verify")
-async def auth_forgot_password_verify(payload: Dict[str, Any] = Body(...)):
+async def auth_forgot_password_verify(request: Request, payload: Dict[str, Any] = Body(...)):
     identifier = str(payload.get("identifier") or payload.get("email") or payload.get("username") or "").strip()
     code = str(payload.get("code") or "").strip()
+    enforce_rate_limit(request, "forgot_verify", 10, 600, extra_key=identifier)
     res = db.verify_password_reset_code(identifier, code, consume=False)
     if not res.get("ok"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error", "Código inválido."))
@@ -279,10 +287,11 @@ async def auth_forgot_password_verify(payload: Dict[str, Any] = Body(...)):
 
 
 @router.post("/api/auth/forgot-password/reset")
-async def auth_forgot_password_reset(payload: Dict[str, Any] = Body(...)):
+async def auth_forgot_password_reset(request: Request, payload: Dict[str, Any] = Body(...)):
     identifier = str(payload.get("identifier") or payload.get("email") or payload.get("username") or "").strip()
     code = str(payload.get("code") or "").strip()
     new_password = str(payload.get("new_password") or payload.get("password") or "")
+    enforce_rate_limit(request, "forgot_reset", 10, 600, extra_key=identifier)
     res = db.reset_password_with_code(identifier, code, new_password)
     if not res.get("ok"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error", "No se pudo actualizar la contraseña."))
@@ -318,13 +327,23 @@ async def auth_update_me(
     user: Dict[str, Any] = Depends(require_auth)
 ):
     new_password = str(payload.get("new_password") or "").strip()
-    if new_password:
+    req_email = str(payload.get("email") or payload.get("operator_email") or "").strip().lower()
+    req_username = str(payload.get("username") or "").strip().lower()
+    email_changed = bool(req_email and req_email != str(user.get("email") or "").strip().lower())
+    username_changed = bool(req_username and req_username != str(user.get("username") or "").strip().lower())
+
+    if new_password or email_changed or username_changed:
         current_password = str(payload.get("current_password") or "")
-        confirm_password = payload.get("confirm_password")
         if not current_password:
-            raise HTTPException(status_code=400, detail="Ingresa tu contraseña actual para confirmar el cambio de contraseña.")
+            raise HTTPException(
+                status_code=400,
+                detail="Ingresa tu contraseña actual para confirmar cambios en contraseña, correo o usuario."
+            )
         if not db.verify_user_password(user["id"], current_password):
             raise HTTPException(status_code=400, detail="La contraseña actual es incorrecta.")
+
+    if new_password:
+        confirm_password = payload.get("confirm_password")
         if len(new_password) < 6:
             raise HTTPException(status_code=400, detail="La nueva contraseña debe tener al menos 6 caracteres.")
         if confirm_password is not None and str(confirm_password).strip() != new_password:

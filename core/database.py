@@ -1,10 +1,9 @@
 """
-ACCESS — Capa de Persistencia Dual (SQLite Local + PostgreSQL Cloud Railway)
+ACCESS — Capa de Persistencia en la Nube (PostgreSQL / Railway)
 Soporta Multi-Empresa, Multi-Sucursal, Invitaciones con Clave Dinámica TOTP (5 min),
 Aislamiento de Roles (ADMIN_SAAS vs CLIENTE_RH) y Protocolo One-Way Push Hikvision.
 """
 
-import sqlite3
 import json
 import datetime
 import hashlib
@@ -13,13 +12,22 @@ import re
 import secrets
 import struct
 import time
+import unicodedata
 from zoneinfo import ZoneInfo
-from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 import config
 
-DB_FILE = Path(__file__).parent.parent / "access.db"
 MEXICO_TZ = ZoneInfo("America/Mexico_City")
+
+
+def now_mexico() -> datetime.datetime:
+    """Devuelve la fecha y hora actual exclusivamente en zona horaria de México (America/Mexico_City)."""
+    return datetime.datetime.now(MEXICO_TZ)
+
+
+def today_mexico() -> datetime.date:
+    """Devuelve la fecha calendario actual en zona horaria de México (America/Mexico_City)."""
+    return now_mexico().date()
 
 SUB_EVENT_LABELS = {
     75: ("ROSTRO", "Reconocimiento facial exitoso"),
@@ -32,19 +40,17 @@ SUB_EVENT_LABELS = {
 
 
 # ==========================================
-# ADAPTADOR DUAL: SQLITE (LOCAL) / POSTGRESQL (RAILWAY)
+# ADAPTADOR POSTGRESQL EN LA NUBE (RAILWAY)
 # ==========================================
 
 class DualCursor:
-    """Envuelve el cursor de SQLite o Psycopg2 (PostgreSQL) unificando placeholders y diccionarios."""
-    def __init__(self, raw_cursor, is_pg: bool):
+    """Envuelve el cursor de Psycopg2 (PostgreSQL) unificando placeholders y diccionarios."""
+    def __init__(self, raw_cursor, is_pg: bool = True):
         self._cur = raw_cursor
-        self._is_pg = is_pg
+        self._is_pg = True
         self.lastrowid = None
 
     def _translate_sql(self, sql: str) -> str:
-        if not self._is_pg:
-            return sql
         out = sql.replace("%", "%%").replace("?", "%s")
         out = out.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
         out = out.replace("INSERT OR IGNORE INTO", "INSERT INTO")
@@ -52,34 +58,30 @@ class DualCursor:
 
     def execute(self, sql: str, params: Tuple = ()):
         q = self._translate_sql(sql)
-        if self._is_pg:
-            is_insert = q.lstrip().upper().startswith("INSERT") and "RETURNING" not in q.upper()
-            if "INSERT OR IGNORE" in sql.upper() and "ON CONFLICT" not in q.upper():
-                q = q.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
-            if is_insert and "ON CONFLICT DO NOTHING" not in q.upper():
+        is_insert = q.lstrip().upper().startswith("INSERT") and "RETURNING" not in q.upper()
+        if "INSERT OR IGNORE" in sql.upper() and "ON CONFLICT" not in q.upper():
+            q = q.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+        if is_insert and "ON CONFLICT DO NOTHING" not in q.upper():
+            try:
+                self._cur.execute("SAVEPOINT _dual_insert")
+                self._cur.execute(q.rstrip().rstrip(";") + " RETURNING id", params)
+                row = self._cur.fetchone()
+                self._cur.execute("RELEASE SAVEPOINT _dual_insert")
+                if row and "id" in row:
+                    self.lastrowid = row["id"]
+                return self
+            except Exception:
                 try:
-                    self._cur.execute("SAVEPOINT _dual_insert")
-                    self._cur.execute(q.rstrip().rstrip(";") + " RETURNING id", params)
-                    row = self._cur.fetchone()
+                    self._cur.execute("ROLLBACK TO SAVEPOINT _dual_insert")
                     self._cur.execute("RELEASE SAVEPOINT _dual_insert")
-                    if row and "id" in row:
-                        self.lastrowid = row["id"]
-                    return self
                 except Exception:
-                    try:
-                        self._cur.execute("ROLLBACK TO SAVEPOINT _dual_insert")
-                        self._cur.execute("RELEASE SAVEPOINT _dual_insert")
-                    except Exception:
-                        pass
-            self._cur.execute(q, params)
-        else:
-            self._cur.execute(q, params)
-            self.lastrowid = self._cur.lastrowid
+                    pass
+        self._cur.execute(q, params)
         return self
 
     def executemany(self, sql: str, seq_of_params):
         q = self._translate_sql(sql)
-        if self._is_pg and "INSERT OR IGNORE" in sql.upper():
+        if "INSERT OR IGNORE" in sql.upper():
             q = q.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
         self._cur.executemany(q, seq_of_params)
         return self
@@ -92,22 +94,19 @@ class DualCursor:
 
 
 class DualConnection:
-    """Conexión unificada compatible con SQLite local y PostgreSQL en Railway."""
+    """Conexión PostgreSQL en la nube (Railway)."""
     def __init__(self):
-        self.is_pg = config.IS_POSTGRES
-        if self.is_pg:
-            import psycopg2
-            import psycopg2.extras
-            self._conn = psycopg2.connect(config.DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor)
-        else:
-            self._conn = sqlite3.connect(DB_FILE, timeout=15.0)
-            self._conn.row_factory = sqlite3.Row
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            self._conn.execute("PRAGMA synchronous=NORMAL;")
-            self._conn.execute("PRAGMA foreign_keys=ON;")
+        if not config.DATABASE_URL or not config.DATABASE_URL.startswith("postgresql://"):
+            raise RuntimeError(
+                "DATABASE_URL de PostgreSQL es obligatoria. ACCESS opera exclusivamente en la nube (PostgreSQL)."
+            )
+        import psycopg2
+        import psycopg2.extras
+        self.is_pg = True
+        self._conn = psycopg2.connect(config.DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor)
 
     def cursor(self) -> DualCursor:
-        return DualCursor(self._conn.cursor(), self.is_pg)
+        return DualCursor(self._conn.cursor(), True)
 
     def execute(self, sql: str, params: Tuple = ()) -> DualCursor:
         cur = self.cursor()
@@ -126,15 +125,11 @@ def get_conn() -> DualConnection:
 
 
 def _table_columns(conn: DualConnection, table_name: str) -> List[str]:
-    if conn.is_pg:
-        rows = conn.execute(
-            "SELECT column_name FROM information_schema.columns WHERE table_name = ?",
-            (table_name,)
-        ).fetchall()
-        return [r["column_name"] for r in rows]
-    else:
-        rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
-        return [r["name"] for r in rows]
+    rows = conn.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = ?",
+        (table_name,)
+    ).fetchall()
+    return [r["column_name"] for r in rows]
 
 
 def _ensure_column(conn: DualConnection, table: str, col: str, col_def: str):
@@ -186,17 +181,53 @@ def verify_totp_code(totp_secret: str, candidate_code: str) -> bool:
 # UTILIDADES DE AUTENTICACIÓN, ROLES Y SUSCRIPCIONES
 # ==========================================
 
+PBKDF2_ITERATIONS = 260000
+PBKDF2_PREFIX = "pbkdf2_sha256"
+
+
+def is_legacy_password_hash(stored_hash: Optional[str]) -> bool:
+    """Indica si el hash almacenado corresponde al formato legacy SHA-256 sin PBKDF2."""
+    if not stored_hash:
+        return False
+    return not str(stored_hash).startswith(f"{PBKDF2_PREFIX}$")
+
+
 def hash_password(password: str, salt: Optional[str] = None) -> str:
-    """Genera un hash SHA-256 seguro con salting aleatorio."""
+    """Genera un hash PBKDF2-HMAC-SHA256 seguro con salt aleatorio."""
     if not salt:
         salt = secrets.token_hex(16)
-    hashed = hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
-    return f"{salt}:{hashed}"
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt.encode("utf-8"),
+        PBKDF2_ITERATIONS,
+    )
+    return f"{PBKDF2_PREFIX}${PBKDF2_ITERATIONS}${salt}${dk.hex()}"
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    """Verifica una contraseña contra su hash con salt."""
-    if not stored_hash or ":" not in stored_hash:
+    """Verifica una contraseña contra formato PBKDF2-HMAC-SHA256 o legacy salt:sha256."""
+    if not stored_hash:
+        return False
+    if stored_hash.startswith(f"{PBKDF2_PREFIX}$"):
+        parts = stored_hash.split("$")
+        if len(parts) != 4:
+            return False
+        _, iter_str, salt, expected = parts
+        try:
+            iterations = int(iter_str)
+            if iterations <= 0:
+                return False
+        except ValueError:
+            return False
+        dk = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            salt.encode("utf-8"),
+            iterations,
+        )
+        return secrets.compare_digest(dk.hex(), expected)
+    if ":" not in stored_hash:
         return False
     salt, expected = stored_hash.split(":", 1)
     calculated = hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
@@ -227,7 +258,7 @@ def get_user_subscription(user_id: int, conn: Optional[DualConnection] = None) -
     if close_after:
         conn.close()
 
-    today_str = datetime.date.today().strftime("%Y-%m-%d")
+    today_str = today_mexico().strftime("%Y-%m-%d")
     if not row:
         return {
             "plan": "MENSUAL",
@@ -250,7 +281,7 @@ def get_user_subscription(user_id: int, conn: Optional[DualConnection] = None) -
     dias_restantes = 0
     try:
         dt_exp = datetime.date.fromisoformat(exp_str)
-        dias_restantes = (dt_exp - datetime.date.today()).days
+        dias_restantes = (dt_exp - today_mexico()).days
     except Exception:
         dias_restantes = 0
 
@@ -319,6 +350,16 @@ def authenticate_user_detailed(identifier: str, password: str) -> Dict[str, Any]
     if not row or not verify_password(password, row["password_hash"]):
         conn.close()
         return {"ok": False, "reason": "invalid_credentials"}
+
+    if is_legacy_password_hash(row["password_hash"]):
+        try:
+            conn.execute(
+                "UPDATE usuarios_sistema SET password_hash = ? WHERE id = ?",
+                (hash_password(password), row["id"]),
+            )
+            conn.commit()
+        except Exception:
+            pass
 
     keys = row.keys() if hasattr(row, "keys") else []
     estado_aprob = ((row["estado_aprobacion"] if "estado_aprobacion" in keys else None) or "APROBADO").upper()
@@ -407,7 +448,7 @@ def register_pending_user(
         "SELECT id, username, estado_aprobacion, email_verificado FROM usuarios_sistema WHERE LOWER(email) = ?",
         (clean_email,)
     ).fetchone()
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_mexico().strftime("%Y-%m-%d %H:%M:%S")
     if dup:
         keys = dup.keys() if hasattr(dup, "keys") else []
         est = ((dup["estado_aprobacion"] if "estado_aprobacion" in keys else None) or "APROBADO").upper()
@@ -461,7 +502,7 @@ def register_pending_user(
     """, (username, clean_email, hash_password(raw_pwd), clean_nombre, clean_rol, clean_empresa))
     new_user_id = cur.lastrowid
 
-    today_str = datetime.date.today().strftime("%Y-%m-%d")
+    today_str = today_mexico().strftime("%Y-%m-%d")
     cur.execute("""
         INSERT INTO suscripciones (user_id, plan, estado, fecha_inicio, fecha_vencimiento, max_empresas, max_relojes, notas)
         VALUES (?, 'MENSUAL', 'PENDIENTE', ?, ?, 5, 1, 'Solicitud de registro web pendiente de aprobación')
@@ -509,7 +550,7 @@ def create_registration_verification_code(
         conn.close()
         return {"ok": False, "status_code": 400, "error": "Este correo ya fue verificado."}
 
-    now = datetime.datetime.now()
+    now = now_mexico()
     latest = cur.execute("""
         SELECT id, created_at
         FROM password_reset_codes
@@ -519,7 +560,7 @@ def create_registration_verification_code(
     """, (row["id"],)).fetchone()
     if latest and latest["created_at"]:
         try:
-            created_dt = datetime.datetime.strptime(str(latest["created_at"])[:19], "%Y-%m-%d %H:%M:%S")
+            created_dt = datetime.datetime.strptime(str(latest["created_at"])[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=MEXICO_TZ)
             elapsed = (now - created_dt).total_seconds()
             if 0 <= elapsed < cooldown_seconds:
                 remaining = int(cooldown_seconds - elapsed) + 1
@@ -605,7 +646,7 @@ def verify_registration_email_code(email: str, code: str) -> Dict[str, Any]:
         conn.close()
         return {"ok": False, "error": "No hay un código activo. Solicita uno nuevo."}
 
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_mexico().strftime("%Y-%m-%d %H:%M:%S")
     if str(row["expires_at"]) <= now_str:
         cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
         conn.commit()
@@ -692,7 +733,7 @@ def create_password_reset_code(
         conn.close()
         return {"ok": False, "status_code": 403, "error": "Esta cuenta se encuentra desactivada. Contacta al administrador."}
 
-    now = datetime.datetime.now()
+    now = now_mexico()
     latest = cur.execute("""
         SELECT id, created_at
         FROM password_reset_codes
@@ -702,7 +743,7 @@ def create_password_reset_code(
     """, (row["id"],)).fetchone()
     if latest and latest["created_at"]:
         try:
-            created_dt = datetime.datetime.strptime(str(latest["created_at"])[:19], "%Y-%m-%d %H:%M:%S")
+            created_dt = datetime.datetime.strptime(str(latest["created_at"])[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=MEXICO_TZ)
             elapsed = (now - created_dt).total_seconds()
             if 0 <= elapsed < cooldown_seconds:
                 remaining = int(cooldown_seconds - elapsed) + 1
@@ -769,7 +810,7 @@ def verify_password_reset_code(identifier: str, code: str, consume: bool = False
         conn.close()
         return {"ok": False, "error": "No hay un código activo. Solicita uno nuevo."}
 
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_mexico().strftime("%Y-%m-%d %H:%M:%S")
     if str(row["expires_at"]) <= now_str:
         cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
         conn.commit()
@@ -828,7 +869,7 @@ def reset_password_with_code(identifier: str, code: str, new_password: str) -> D
 def create_user_session(user_id: int, username: str, duration_hours: int = 24) -> str:
     """Crea una sesión firmada persistida en la base de datos."""
     token = secrets.token_urlsafe(32)
-    now = datetime.datetime.now()
+    now = now_mexico()
     expires_at = (now + datetime.timedelta(hours=duration_hours)).strftime("%Y-%m-%d %H:%M:%S")
     conn = get_conn()
     conn.execute("""
@@ -844,7 +885,7 @@ def get_user_from_session(token: str) -> Optional[Dict[str, Any]]:
     """Obtiene el usuario autenticado y su estado de suscripción desde su sesión activa."""
     if not token:
         return None
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_mexico().strftime("%Y-%m-%d %H:%M:%S")
     conn = get_conn()
     row = conn.execute("""
         SELECT u.id, u.username, u.email, u.nombre, u.rol, u.rol_sistema, u.turno, u.nodo, u.activo
@@ -1498,37 +1539,6 @@ def init_db():
     cur.execute("UPDATE areas SET dias_laborales = '1,2,3,4,5' WHERE dias_laborales IS NULL OR dias_laborales = ''")
     cur.execute("UPDATE areas SET prefijo_id = '' WHERE prefijo_id IS NULL")
 
-    if not conn.is_pg:
-        areas_ddl = cur.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='areas'").fetchone()
-        if areas_ddl and "codigo TEXT UNIQUE" in (areas_ddl["sql"] or ""):
-            cur.execute("""
-                CREATE TABLE areas_mig (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    empresa_id INTEGER DEFAULT 1,
-                    sucursal_id INTEGER DEFAULT 1,
-                    codigo TEXT,
-                    nombre TEXT NOT NULL,
-                    responsable TEXT,
-                    responsable_empleado_id INTEGER DEFAULT NULL,
-                    area_padre_id INTEGER DEFAULT NULL,
-                    turno TEXT,
-                    horario TEXT,
-                    tolerancia_min INTEGER DEFAULT 10,
-                    dias_laborales TEXT DEFAULT '1,2,3,4,5',
-                    prefijo_id TEXT DEFAULT '',
-                    horario_id INTEGER DEFAULT NULL,
-                    ubicacion TEXT,
-                    activo INTEGER DEFAULT 1
-                );
-            """)
-            cur.execute("""
-                INSERT INTO areas_mig (id, empresa_id, sucursal_id, codigo, nombre, responsable, responsable_empleado_id, area_padre_id, turno, horario, tolerancia_min, dias_laborales, prefijo_id, horario_id, ubicacion, activo)
-                SELECT id, COALESCE(empresa_id, 1), COALESCE(sucursal_id, 1), codigo, nombre, responsable, responsable_empleado_id, area_padre_id, turno, horario, COALESCE(tolerancia_min, 10), COALESCE(dias_laborales, '1,2,3,4,5'), COALESCE(prefijo_id, ''), horario_id, ubicacion, COALESCE(activo, 1)
-                FROM areas
-            """)
-            cur.execute("DROP TABLE areas")
-            cur.execute("ALTER TABLE areas_mig RENAME TO areas")
-
     # 8.1 Tablas de Horarios Flexibles Multi-Bloque (horarios + horario_bloques)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS horarios (
@@ -1595,38 +1605,6 @@ def init_db():
     _ensure_column(conn, "empleados", "sucursal_id", "INTEGER DEFAULT 1")
     _ensure_column(conn, "empleados", "codigo_contpaqi", "TEXT DEFAULT ''")
     _ensure_column(conn, "empleados", "horario_id", "INTEGER DEFAULT NULL")
-
-    if not conn.is_pg:
-        emps_ddl = cur.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='empleados'").fetchone()
-        if emps_ddl and "codigo_empleado TEXT UNIQUE" in (emps_ddl["sql"] or ""):
-            cur.execute("""
-                CREATE TABLE empleados_mig (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    empresa_id INTEGER DEFAULT 1,
-                    sucursal_id INTEGER DEFAULT 1,
-                    codigo_empleado TEXT NOT NULL,
-                    codigo_contpaqi TEXT DEFAULT '',
-                    nombre TEXT NOT NULL,
-                    area_nombre TEXT DEFAULT 'General',
-                    puesto TEXT DEFAULT 'Colaborador',
-                    turno TEXT DEFAULT 'Matutino (08:00 - 17:00)',
-                    horario_id INTEGER DEFAULT NULL,
-                    pin TEXT DEFAULT '123456',
-                    tiene_huella INTEGER DEFAULT 0,
-                    tiene_rostro INTEGER DEFAULT 0,
-                    tiene_tarjeta INTEGER DEFAULT 0,
-                    admin_ui INTEGER DEFAULT 0,
-                    reloj_asignado TEXT DEFAULT 'Terminal Principal',
-                    estado TEXT DEFAULT 'ACTIVO'
-                );
-            """)
-            cur.execute("""
-                INSERT INTO empleados_mig (id, empresa_id, sucursal_id, codigo_empleado, codigo_contpaqi, nombre, area_nombre, puesto, turno, horario_id, pin, tiene_huella, tiene_rostro, tiene_tarjeta, admin_ui, reloj_asignado, estado)
-                SELECT id, COALESCE(empresa_id, 1), COALESCE(sucursal_id, 1), codigo_empleado, COALESCE(codigo_contpaqi, ''), nombre, area_nombre, puesto, turno, horario_id, pin, tiene_huella, tiene_rostro, tiene_tarjeta, admin_ui, reloj_asignado, estado
-                FROM empleados
-            """)
-            cur.execute("DROP TABLE empleados")
-            cur.execute("ALTER TABLE empleados_mig RENAME TO empleados")
 
     # Migración automática idempotente: convertir áreas legacy sin horario_id en plantillas multi-bloque
     legacy_areas = cur.execute("""
@@ -1853,7 +1831,7 @@ def init_db():
 
     # Asegurar suscripciones activas para usuarios CLIENTE_RH sin registro en suscripciones
     rh_users = cur.execute("SELECT id, email FROM usuarios_sistema WHERE rol_sistema = 'CLIENTE_RH'").fetchall()
-    today = datetime.date.today()
+    today = today_mexico()
     for u in rh_users:
         sub_row = cur.execute("SELECT id FROM suscripciones WHERE user_id = ?", (u["id"],)).fetchone()
         if not sub_row:
@@ -1875,7 +1853,8 @@ def init_db():
     conn.close()
 
 
-init_db()
+if config.IS_POSTGRES:
+    init_db()
 
 
 # ==========================================
@@ -2080,7 +2059,7 @@ def create_clock_action_verification_code(
         }
 
     purpose = f"CLOCK_{clean_action}:{device_id}"
-    now = datetime.datetime.now()
+    now = now_mexico()
     conn = get_conn()
     cur = conn.cursor()
 
@@ -2093,7 +2072,7 @@ def create_clock_action_verification_code(
     """, (owner_id, purpose)).fetchone()
     if latest and latest["created_at"] and cooldown_seconds > 0:
         try:
-            created_dt = datetime.datetime.strptime(str(latest["created_at"])[:19], "%Y-%m-%d %H:%M:%S")
+            created_dt = datetime.datetime.strptime(str(latest["created_at"])[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=MEXICO_TZ)
             elapsed = (now - created_dt).total_seconds()
             if 0 <= elapsed < cooldown_seconds:
                 remaining = int(cooldown_seconds - elapsed) + 1
@@ -2161,7 +2140,7 @@ def verify_clock_action_verification_code(
         conn.close()
         return {"ok": False, "error": "No hay un código activo. Solicita un código de verificación por correo."}
 
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_mexico().strftime("%Y-%m-%d %H:%M:%S")
     if str(row["expires_at"]) <= now_str:
         cur.execute("UPDATE password_reset_codes SET used = 1 WHERE id = ?", (row["id"],))
         conn.commit()
@@ -2713,7 +2692,7 @@ def admin_create_rh_user(data: Dict[str, Any]) -> Dict[str, Any]:
     """, (username, email, hash_password(password), nombre, rol))
     new_user_id = cur.lastrowid
 
-    today = datetime.date.today()
+    today = today_mexico()
     f_ini = today.strftime("%Y-%m-%d")
     f_fin = (today + datetime.timedelta(days=dias_vigencia)).strftime("%Y-%m-%d")
 
@@ -2770,7 +2749,7 @@ def admin_update_user_subscription(user_id: int, data: Dict[str, Any]) -> Dict[s
     max_empresas = max(0, int(data["max_empresas"])) if "max_empresas" in data and data["max_empresas"] is not None and str(data["max_empresas"]).strip() != "" else sub["max_empresas"]
     max_relojes = max(0, int(data["max_relojes"])) if "max_relojes" in data and data["max_relojes"] is not None and str(data["max_relojes"]).strip() != "" else sub["max_relojes"]
     notas = data.get("notas") if "notas" in data else sub["notas"]
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_mexico().strftime("%Y-%m-%d %H:%M:%S")
 
     existing_sub = cur.execute("SELECT id FROM suscripciones WHERE user_id = ?", (user_id,)).fetchone()
     if existing_sub:
@@ -2780,7 +2759,7 @@ def admin_update_user_subscription(user_id: int, data: Dict[str, Any]) -> Dict[s
             WHERE user_id = ?
         """, (plan, estado, fecha_vencimiento, max_empresas, max_relojes, notas, now_str, user_id))
     else:
-        today_str = datetime.date.today().strftime("%Y-%m-%d")
+        today_str = today_mexico().strftime("%Y-%m-%d")
         cur.execute("""
             INSERT INTO suscripciones (user_id, plan, estado, fecha_inicio, fecha_vencimiento, max_empresas, max_relojes, notas)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -2809,10 +2788,10 @@ def admin_approve_user(user_id: int, data: Dict[str, Any]) -> Dict[str, Any]:
     max_relojes = max(0, int(data["max_relojes"])) if data.get("max_relojes") is not None and str(data.get("max_relojes")).strip() != "" else 1
     notas = (data.get("notas") or "Cuenta aprobada por Administrador").strip()
 
-    today = datetime.date.today()
+    today = today_mexico()
     f_ini = today.strftime("%Y-%m-%d")
     f_fin = (data.get("fecha_vencimiento") or "").strip()[:10] or (today + datetime.timedelta(days=dias_vigencia)).strftime("%Y-%m-%d")
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_mexico().strftime("%Y-%m-%d %H:%M:%S")
 
     cur.execute(
         "UPDATE usuarios_sistema SET activo = 1, estado_aprobacion = 'APROBADO', email_verificado = 1 WHERE id = ?",
@@ -2859,7 +2838,7 @@ def admin_reject_user(user_id: int, motivo: str = "") -> Dict[str, Any]:
         return {"ok": False, "error": "Usuario RH no encontrado."}
 
     clean_motivo = (motivo or "").strip() or "Solicitud rechazada por Administrador"
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_mexico().strftime("%Y-%m-%d %H:%M:%S")
     cur.execute(
         "UPDATE usuarios_sistema SET activo = 0, estado_aprobacion = 'RECHAZADO' WHERE id = ?",
         (user_id,)
@@ -4519,13 +4498,10 @@ def get_all_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
 def set_setting(key: str, value: Any, user_id: Optional[int] = None):
     db_key = f"u{user_id}:{key}" if user_id is not None else str(key)
     conn = get_conn()
-    if conn.is_pg:
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-            (db_key, str(value))
-        )
-    else:
-        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (db_key, str(value)))
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        (db_key, str(value))
+    )
     conn.commit()
     conn.close()
 
@@ -6161,7 +6137,7 @@ def get_dashboard_summary(empresa_id: int = 1, sucursal_id: Optional[int] = None
 
 def _resolve_period_cutoff(period: str, today: Optional[datetime.date] = None) -> Optional[str]:
     """Devuelve la fecha mínima YYYY-MM-DD para el periodo del dashboard o None para todo el historial."""
-    ref_day = today or datetime.date.today()
+    ref_day = today or today_mexico()
     p = (period or "14d").strip().lower()
     if p == "all":
         return None
@@ -6405,7 +6381,7 @@ def update_email_config(data: Dict[str, Any], user_id: Optional[int] = None) -> 
     raw_remitente = (data.get("remitente_email") or "").strip()
     remitente_email = raw_remitente if ("@" in raw_remitente) else smtp_user
     destinatario_default = (data.get("destinatario_default") or "").strip()
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_mexico().strftime("%Y-%m-%d %H:%M:%S")
 
     if user_id is not None:
         cfg_obj = {
@@ -6676,7 +6652,7 @@ def get_report_dataset(
         default_tol = int(get_setting("tolerancia_minutos", 10))
         resolver = build_schedule_resolver(conn, empresa_id, sucursal_id, default_tol=default_tol)
 
-        now_dt = datetime.datetime.now()
+        now_dt = now_mexico()
         today_date = now_dt.date()
         now_time = now_dt.time()
         eval_dt_start: Optional[datetime.date] = None
@@ -7141,7 +7117,7 @@ def generate_contpaqi_txt(
             if v and str(v).strip():
                 cmap[k] = str(v).strip()
 
-    now_dt = datetime.datetime.now()
+    now_dt = now_mexico()
     today_date = now_dt.date()
     now_time = now_dt.time()
     try:
@@ -7345,6 +7321,17 @@ def validate_area_parent(
     return True, ""
 
 
+def _normalize_area_key(value: Optional[str]) -> str:
+    """Normaliza nombres de área ignorando mayúsculas, espacios extra y acentos."""
+    raw = " ".join(str(value or "").strip().split()).lower()
+    if not raw:
+        return ""
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", raw)
+        if not unicodedata.combining(ch)
+    )
+
+
 def get_company_org_chart(empresa_id: int, sucursal_id: Optional[int] = None) -> Dict[str, Any]:
     """
     Construye el organigrama jerárquico de una empresa usando sus áreas,
@@ -7484,7 +7471,7 @@ def get_company_org_chart(empresa_id: int, sucursal_id: Optional[int] = None) ->
                 "total_equipo_rama": 0
             }
 
-            norm_name = aname.lower()
+            norm_name = _normalize_area_key(aname)
             if norm_name:
                 area_key_map[(sid, norm_name)] = aid
                 area_name_map.setdefault(norm_name, []).append(aid)
@@ -7493,7 +7480,7 @@ def get_company_org_chart(empresa_id: int, sucursal_id: Optional[int] = None) ->
         unassigned_employees: List[Dict[str, Any]] = []
 
         for e in scoped_employees:
-            norm_emp_area = (e["area_nombre"] or "").strip().lower()
+            norm_emp_area = _normalize_area_key(e["area_nombre"])
             target_aid: Optional[int] = None
             if norm_emp_area:
                 target_aid = area_key_map.get((int(e["sucursal_id"] or 1), norm_emp_area))

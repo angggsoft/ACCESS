@@ -131,10 +131,12 @@ const App = {
       }
     }
 
+    const formatMexicoDate = (d = new Date()) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Mexico_City' }).format(d);
+
     const periodRecords = computed(() => {
       if (selectedPeriod.value === 'all') return records.value;
       const now = new Date();
-      const todayStr = now.toLocaleDateString('sv-SE');
+      const todayStr = formatMexicoDate(now);
       if (selectedPeriod.value === 'hoy') {
         return records.value.filter(r => (r.fecha_hora_display || '').startsWith(todayStr));
       }
@@ -143,9 +145,8 @@ const App = {
         return records.value.filter(r => (r.fecha_hora_display || '').startsWith(monthPrefix));
       }
       const days = selectedPeriod.value === '7d' ? 7 : (selectedPeriod.value === '30d' ? 30 : 14);
-      const cutoff = new Date();
-      cutoff.setDate(cutoff.getDate() - (days - 1));
-      const cutoffStr = cutoff.toLocaleDateString('sv-SE');
+      const cutoff = new Date(now.getTime() - (days - 1) * 86400000);
+      const cutoffStr = formatMexicoDate(cutoff);
       return records.value.filter(r => (r.fecha_hora_display || '').slice(0, 10) >= cutoffStr);
     });
 
@@ -409,7 +410,7 @@ const App = {
       const encodedUri = encodeURI(csvContent);
       const link = document.createElement('a');
       link.setAttribute('href', encodedUri);
-      link.setAttribute('download', `bitacora_${activeBranch.value.nombre.toLowerCase().replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.csv`);
+      link.setAttribute('download', `bitacora_${activeBranch.value.nombre.toLowerCase().replace(/\s+/g, '_')}_${formatMexicoDate(new Date())}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);

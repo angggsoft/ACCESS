@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+import config
 import core.database as db
 from routers.common import (
     CAPTURES_DIR,
@@ -65,8 +66,17 @@ async def receive_hikvision_webhook(request: Request, webhook_token: Optional[st
     """
     Receptor Unidireccional (One-Way Push: Reloj ➔ Servidor).
     El reloj Hikvision sube automáticamente sus eventos y latidos a este endpoint.
-    Identifica la Empresa y Sucursal mediante `webhook_token` (o número de serie/nombre).
+    Identifica la Empresa y Sucursal mediante `webhook_token`.
     """
+    if not (webhook_token or "").strip() and not config.ALLOW_LEGACY_UNAUTHENTICATED_WEBHOOK:
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={
+                "status": "error",
+                "detail": "Token de reloj requerido en la URL (/api/v1/webhooks/hikvision/{webhook_token}).",
+            },
+        )
+
     content_type = request.headers.get("Content-Type", "")
     event_str = ""
     photo_bytes = None
@@ -89,7 +99,7 @@ async def receive_hikvision_webhook(request: Request, webhook_token: Optional[st
 
     photo_filename = ""
     if photo_bytes:
-        photo_filename = f"capture_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{os.urandom(2).hex()}.jpg"
+        photo_filename = f"capture_{db.now_mexico().strftime('%Y%m%d_%H%M%S')}_{os.urandom(2).hex()}.jpg"
         (CAPTURES_DIR / photo_filename).write_bytes(photo_bytes)
 
     event_data = parse_event_payload(event_str)
@@ -117,7 +127,7 @@ async def receive_hikvision_webhook(request: Request, webhook_token: Optional[st
 
     raw_name = (event_data.get("name") or "").strip()
     nombre = raw_name if raw_name else f"Empleado #{emp_no}"
-    dt_str = event_data.get("dateTime") or event_data.get("time") or datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S-06:00")
+    dt_str = event_data.get("dateTime") or event_data.get("time") or db.now_mexico().isoformat(timespec="seconds")
     serial_no = safe_int(event_data.get("serialNo")) or None
 
     target = db.resolve_clock_target(clock, str(emp_no))
@@ -301,9 +311,10 @@ async def api_simulate_clock_push(
         }
     target_emp_id, target_suc_id = target
 
-    now_iso = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S-06:00")
+    now_mx = db.now_mexico()
+    now_iso = now_mx.isoformat(timespec="seconds")
     res = db.record_checkin(
-        serial_no=int(datetime.datetime.now().timestamp()) % 100000,
+        serial_no=int(now_mx.timestamp()) % 100000,
         emp_no=emp_no,
         nombre=nombre or f"Empleado #{emp_no}",
         tipo_evento="AccessControllerEvent",

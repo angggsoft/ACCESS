@@ -84,15 +84,16 @@ export default {
       const set = new Set(validRecords.value.map(r => r.codigo_empleado));
       return set.size;
     });
-    const relojesOnline = computed(() => props.devices.filter(d => d.estado === 'ONLINE').length);
+    const totalRelojes = computed(() => props.devices.length);
+    const formatMexicoDate = (d = new Date()) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Mexico_City' }).format(d);
 
     const dailySeries = computed(() => {
       const days = [];
       const count = periodDaysCount.value;
+      const nowMs = Date.now();
       for (let i = count - 1; i >= 0; i--) {
-        const d = new Date();
-        d.setDate(d.getDate() - i);
-        days.push(d.toLocaleDateString('sv-SE'));
+        const d = new Date(nowMs - i * 86400000);
+        days.push(formatMexicoDate(d));
       }
       const backendDaily = props.periodStats?.daily_counts;
       if (backendDaily && typeof backendDaily === 'object') {
@@ -115,7 +116,7 @@ export default {
       if (backendHourly && typeof backendHourly === 'object') {
         return hours.map(hh => ({ day: `${hh}:00`, value: Number(backendHourly[hh] || 0) }));
       }
-      const todayKey = new Date().toLocaleDateString('sv-SE');
+      const todayKey = formatMexicoDate(new Date());
       const counts = Object.fromEntries(hours.map(hh => [hh, 0]));
       validRecords.value.forEach(r => {
         const raw = r.fecha_hora_display || '';
@@ -304,7 +305,7 @@ export default {
       checadasHoy,
       checadasSubtitle,
       empleadosPresentes,
-      relojesOnline,
+      totalRelojes,
       series,
       totalPeriodo,
       chart,
@@ -343,7 +344,7 @@ export default {
         :checadas-hoy="checadasHoy"
         :checadas-subtitle="checadasSubtitle"
         :empleados-presentes="empleadosPresentes"
-        :relojes-online="relojesOnline"
+        :total-relojes="totalRelojes"
         :series="series"
         :total-periodo="totalPeriodo"
         :chart="chart"
@@ -374,7 +375,7 @@ export default {
         :checadas-hoy="checadasHoy"
         :checadas-subtitle="checadasSubtitle"
         :empleados-presentes="empleadosPresentes"
-        :relojes-online="relojesOnline"
+        :total-relojes="totalRelojes"
         :series="series"
         :total-periodo="totalPeriodo"
         :chart="chart"

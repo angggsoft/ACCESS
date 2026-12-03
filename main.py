@@ -12,7 +12,8 @@ from fastapi.staticfiles import StaticFiles
 import uvicorn
 
 import config
-from routers.common import ASSETS_DIR, CAPTURES_DIR
+import core.database as db
+from routers.common import ASSETS_DIR
 from routers import (
     admin_saas,
     auth,
@@ -30,6 +31,7 @@ from routers import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Modo One-Way Push (Reloj ➔ Servidor): El servidor NO realiza conexiones salientes hacia el reloj.
+    db.init_db()
     yield
 
 
@@ -42,10 +44,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=config.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
 
 
@@ -63,8 +65,6 @@ async def no_cache_Dynamic(request: Request, call_next):
 
 if ASSETS_DIR.exists():
     app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="assets")
-if CAPTURES_DIR.exists():
-    app.mount("/captures", StaticFiles(directory=str(CAPTURES_DIR)), name="captures")
 
 # Registro de routers por dominio
 app.include_router(pages.router)

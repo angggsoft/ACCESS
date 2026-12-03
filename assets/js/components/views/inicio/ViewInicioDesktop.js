@@ -14,7 +14,7 @@ export default {
     checadasHoy: { type: Number, default: 0 },
     checadasSubtitle: { type: String, default: '' },
     empleadosPresentes: { type: Number, default: 0 },
-    relojesOnline: { type: Number, default: 0 },
+    totalRelojes: { type: Number, default: 0 },
     series: { type: Array, default: () => [] },
     totalPeriodo: { type: Number, default: 0 },
     chart: { type: Object, required: true },
@@ -51,10 +51,10 @@ export default {
           <i class="ph ph-users-three text-2xl text-charcoal-300 ml-auto shrink-0"></i>
         </button>
         <button type="button" @click="$emit('navigate','relojes')" class="text-left bg-white rounded-3xl px-6 py-4 border border-charcoal-200 shadow-sm hover:shadow-md transition-shadow flex items-center gap-4 cursor-pointer">
-          <span class="text-4xl lg:text-5xl font-black text-charcoal-900 tracking-tight leading-none">{{ relojesOnline }}</span>
+          <span class="text-4xl lg:text-5xl font-black text-charcoal-900 tracking-tight leading-none">{{ totalRelojes }}</span>
           <div class="min-w-0">
             <p class="text-sm font-bold text-charcoal-900">Relojes</p>
-            <p class="text-[11px] text-charcoal-400">en línea</p>
+            <p class="text-[11px] text-charcoal-400">registrados</p>
           </div>
           <i class="ph ph-clock text-2xl text-charcoal-300 ml-auto shrink-0"></i>
         </button>

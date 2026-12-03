@@ -168,14 +168,13 @@ async def api_add_device(
     slug = "".join(c for c in nombre.lower() if c.isalnum())[:10] or "reloj"
     prefix = "zk" if marca == "ZKTECO" else "hik"
     webhook_token = f"{prefix}_{slug}_{secrets.token_hex(4)}"
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     cur.execute("""
         INSERT INTO relojes (
             empresa_id, sucursal_id, nombre, marca, modelo, serie, mac, firmware, ip, puerto, usuario, password,
             red_tipo, area_asignada, ubicacion, webhook_token, estado, ultima_sincronizacion
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'admin', '', ?, ?, ?, ?, 'ONLINE', ?)
-    """, (emp_id, suc_id, nombre, marca, modelo, serie, mac, firmware, ip, puerto, red_tipo, area_asignada, ubicacion, webhook_token, now_str))
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'admin', '', ?, ?, ?, ?, 'ONLINE', NULL)
+    """, (emp_id, suc_id, nombre, marca, modelo, serie, mac, firmware, ip, puerto, red_tipo, area_asignada, ubicacion, webhook_token))
     new_id = cur.lastrowid
     conn.commit()
     conn.close()

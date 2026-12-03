@@ -5,8 +5,11 @@ utilizados por los routers de ACCESS.
 
 import datetime
 import socket
+import threading
+import time
+from collections import defaultdict, deque
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, HTTPException, Request, status
@@ -92,6 +95,78 @@ def get_server_base_url(request: Optional[Request] = None) -> str:
             return f"{proto}://{host}"
     local_ip = detect_local_ip()
     return f"http://{local_ip}:{config.PORT}"
+
+
+# ==========================================
+# RATE LIMITING (VENTANA DESLIZANTE EN MEMORIA)
+# ==========================================
+
+
+class SlidingWindowRateLimiter:
+    """Limitador de tasa por clave usando ventana deslizante thread-safe."""
+
+    def __init__(self) -> None:
+        self._buckets: Dict[str, Deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def check(self, key: str, max_requests: int, window_seconds: int) -> Tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - window_seconds
+        with self._lock:
+            q = self._buckets[key]
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= max_requests:
+                retry_after = max(1, int(window_seconds - (now - q[0])) + 1)
+                return False, retry_after
+            q.append(now)
+            return True, 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+rate_limiter = SlidingWindowRateLimiter()
+
+
+def reset_rate_limits() -> None:
+    """Limpia todos los contadores del rate limiter (útil en pruebas)."""
+    rate_limiter.reset()
+
+
+def get_client_ip(request: Optional[Request]) -> str:
+    """Obtiene la IP del cliente considerando cabeceras de proxy."""
+    if not request:
+        return "unknown"
+    forwarded = (request.headers.get("x-forwarded-for") or "").strip()
+    if forwarded:
+        first_ip = forwarded.split(",")[0].strip()
+        if first_ip:
+            return first_ip
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def enforce_rate_limit(
+    request: Optional[Request],
+    bucket: str,
+    max_requests: int,
+    window_seconds: int,
+    extra_key: str = "",
+) -> None:
+    """Aplica límite de intentos y lanza HTTP 429 con Retry-After si se excede."""
+    ip = get_client_ip(request)
+    suffix = f":{extra_key.strip().lower()}" if extra_key else ""
+    key = f"{bucket}:{ip}{suffix}"
+    allowed, retry_after = rate_limiter.check(key, max_requests, window_seconds)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Demasiados intentos. Por favor espera {retry_after} segundos antes de intentarlo de nuevo.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 # ==========================================

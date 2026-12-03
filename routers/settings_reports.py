@@ -38,7 +38,28 @@ async def api_update_settings(
     user: Dict[str, Any] = Depends(require_rh_active)
 ):
     account_keys = {"operator_name", "operator_email", "operator_role", "operator_shift", "nombre", "email", "rol", "turno", "username", "new_password"}
-    settings_payload = {k: v for k, v in payload.items() if k not in ("username", "new_password")}
+    new_password = str(payload.get("new_password") or "").strip()
+    req_email = str(payload.get("email") or payload.get("operator_email") or "").strip().lower()
+    req_username = str(payload.get("username") or "").strip().lower()
+    email_changed = bool(req_email and req_email != str(user.get("email") or "").strip().lower())
+    username_changed = bool(req_username and req_username != str(user.get("username") or "").strip().lower())
+
+    if new_password or email_changed or username_changed:
+        current_password = str(payload.get("current_password") or "")
+        if not current_password:
+            raise HTTPException(
+                status_code=400,
+                detail="Ingresa tu contraseña actual para confirmar cambios en contraseña, correo o usuario."
+            )
+        if not db.verify_user_password(user["id"], current_password):
+            raise HTTPException(status_code=400, detail="La contraseña actual es incorrecta.")
+        if new_password and len(new_password) < 6:
+            raise HTTPException(status_code=400, detail="La nueva contraseña debe tener al menos 6 caracteres.")
+
+    settings_payload = {
+        k: v for k, v in payload.items()
+        if k not in ("username", "new_password", "current_password", "confirm_password")
+    }
     if settings_payload:
         db.update_settings(settings_payload, user_id=user["id"])
 
@@ -92,7 +113,7 @@ async def api_test_email(
             if k == "smtp_password" and v == "••••••••":
                 continue
             cfg_override[k] = v
-    now_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    now_str = db.now_mexico().strftime("%d/%m/%Y %H:%M:%S")
     html_test = mailer.generate_test_email_html(
         smtp_host=(cfg_override.get("smtp_host") or "").strip(),
         sender_email=(cfg_override.get("remitente_email") or cfg_override.get("smtp_user") or "").strip(),
@@ -238,7 +259,7 @@ async def api_send_report_email(
 
     report_title = dataset.get("title", "Reporte de Asistencia ACCESS")
     if not subject:
-        today_fmt = datetime.date.today().strftime("%d/%m/%Y")
+        today_fmt = db.today_mexico().strftime("%d/%m/%Y")
         subject = f"ACCESS — {report_title} ({today_fmt})"
 
     filter_parts = []
@@ -303,7 +324,7 @@ async def api_send_report_email(
         for row in table_rows:
             csv_writer.writerow([clean_tag_re.sub('', str(cell)) for cell in row])
         attachment_bytes = ("\ufeff" + csv_buffer.getvalue()).encode("utf-8")
-        attachment_filename = f"reporte_{report_type}_{datetime.date.today().strftime('%Y%m%d')}.csv"
+        attachment_filename = f"reporte_{report_type}_{db.today_mexico().strftime('%Y%m%d')}.csv"
 
     res = await asyncio.to_thread(
         mailer.send_email_message,
@@ -322,7 +343,7 @@ async def api_send_report_email(
 
 def _resolve_dashboard_period_meta(period: str) -> Dict[str, Any]:
     """Mapea la clave de periodo del Dashboard Inicio a etiquetas, fechas y días de serie."""
-    today = datetime.date.today()
+    today = db.today_mexico()
     today_str = today.strftime("%Y-%m-%d")
     p = (period or "14d").strip().lower()
     if p not in ("hoy", "7d", "14d", "30d", "mes", "all"):
@@ -421,7 +442,7 @@ async def api_send_dashboard_period_report(
         suc_obj = next((s for s in target_comp.get("sucursales", []) if int(s["id"]) == int(suc_id)), None)
         branch_scope_label = suc_obj.get("nombre") if suc_obj else "Sucursal"
 
-    today = datetime.date.today()
+    today = db.today_mexico()
     daily_counts = period_stats.get("daily_counts") or {}
     daily_series = []
     for offset in range(period_meta["chart_days"] - 1, -1, -1):

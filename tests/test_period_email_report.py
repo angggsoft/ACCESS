@@ -102,7 +102,8 @@ def test_template_rendering():
     assert "42" in html_out
     assert "8" in html_out
     assert "64.5h" in html_out
-    assert "2/3" in html_out
+    assert "registrados · 64.5h trabajadas" in html_out
+    assert "en línea" not in html_out.lower()
     assert "<script>" not in html_out
     assert "&lt;script&gt;alert" in html_out
     assert "<img src=x" not in html_out

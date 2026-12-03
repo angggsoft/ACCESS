@@ -68,10 +68,12 @@ export default {
       sucursal_id: null
     });
 
-    const todayKey = computed(() => new Date().toLocaleDateString('sv-SE'));
+    const formatMexicoDate = (d = new Date()) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Mexico_City' }).format(d);
+    const todayKey = computed(() => formatMexicoDate(new Date()));
     const currentIsoWeekday = computed(() => {
-      const d = new Date().getDay();
-      return d === 0 ? 7 : d;
+      const wdMap = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
+      const label = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Mexico_City', weekday: 'short' }).format(new Date());
+      return wdMap[label] || 1;
     });
     const isAllBranches = computed(() => Number(props.sucursalId) === 0 || !props.sucursalId);
 

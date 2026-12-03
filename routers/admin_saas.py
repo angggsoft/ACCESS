@@ -174,7 +174,7 @@ async def api_admin_test_email(
         raise HTTPException(status_code=400, detail="Debes indicar un correo destinatario válido para la prueba.")
 
     template_type = str((payload or {}).get("template_type") or "test").strip().lower()
-    now_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    now_str = db.now_mexico().strftime("%d/%m/%Y %H:%M:%S")
     base_url = config.PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
     sender_email = (cfg_override.get("remitente_email") or cfg_override.get("smtp_user") or "").strip()
 
@@ -208,7 +208,7 @@ async def api_admin_test_email(
         text_test = f"Prueba de plantilla: Nueva solicitud pendiente ({now_str})."
     elif template_type == "approved":
         subject = "ACCESS — [Prueba] Cuenta aprobada"
-        vence = (datetime.date.today() + datetime.timedelta(days=30)).strftime("%Y-%m-%d")
+        vence = (db.today_mexico() + datetime.timedelta(days=30)).strftime("%Y-%m-%d")
         html_test = mailer.generate_account_approved_html(
             user_name="Laura Méndez (Muestra)",
             user_email=test_to,

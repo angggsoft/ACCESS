@@ -803,7 +803,7 @@ export default {
                 <p class="text-xs sm:text-sm text-charcoal-600 break-words">{{ dev.area_asignada }} • {{ dev.ubicacion }}</p>
                 <p class="text-xs font-medium flex items-center gap-1.5 text-charcoal-500">
                   <i class="ph ph-clock-clockwise text-sm text-charcoal-400 shrink-0"></i>
-                  <span class="truncate">{{ dev.ultima_sincronizacion ? ('Última actualización ' + dev.ultima_sincronizacion) : 'Sin actualizaciones' }}</span>
+                  <span class="truncate">{{ dev.ultima_sincronizacion ? ('Última sincronización ' + dev.ultima_sincronizacion) : 'Sin sincronizaciones' }}</span>
                 </p>
               </div>
             </div>
@@ -826,7 +826,7 @@ export default {
                 <span class="text-xs sm:text-sm font-semibold text-charcoal-900 mono-code block">{{ dev.total_eventos }} checadas</span>
               </div>
               <div class="space-y-1 min-w-0">
-                <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">Última actualización</span>
+                <span class="text-[11px] font-bold uppercase tracking-wider text-charcoal-400 block">Última sincronización</span>
                 <span class="text-xs sm:text-sm font-medium text-charcoal-700 mono-code block">{{ dev.ultima_sincronizacion || 'Sin registros' }}</span>
               </div>
               <div class="space-y-1 sm:col-span-2 min-w-0">

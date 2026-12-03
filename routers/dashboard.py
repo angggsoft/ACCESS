@@ -4,9 +4,11 @@ import datetime
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 
 import core.database as db
 from routers.common import (
+    CAPTURES_DIR,
     _enrich_area,
     _enrich_empleado,
     _list_enriched_devices_for_scope,
@@ -189,5 +191,46 @@ async def api_record_manual_attendance(
         sucursal_id=suc_id or 1
     )
     return {"status": "success", "record": record}
+
+
+@router.get("/api/captures/{filename}")
+async def api_get_capture_image(
+    filename: str,
+    user: Dict[str, Any] = Depends(require_rh_active),
+):
+    """Sirve capturas biométricas únicamente a usuarios autenticados con acceso a la empresa propietaria."""
+    clean_name = (filename or "").strip()
+    if (
+        not clean_name
+        or "/" in clean_name
+        or "\\" in clean_name
+        or ".." in clean_name
+        or clean_name in (".", "..")
+    ):
+        raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
+
+    captures_root = CAPTURES_DIR.resolve()
+    target_path = (captures_root / clean_name).resolve()
+    if target_path.parent != captures_root or not target_path.is_file():
+        raise HTTPException(status_code=404, detail="Captura no encontrada.")
+
+    conn = db.get_conn()
+    try:
+        row = conn.execute(
+            "SELECT empresa_id FROM checadas WHERE foto_captura = ? LIMIT 1",
+            (clean_name,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if not row or not row["empresa_id"]:
+        raise HTTPException(status_code=404, detail="Captura no asociada a ningún registro.")
+    if not db.user_has_company_access(user["id"], int(row["empresa_id"])):
+        raise HTTPException(status_code=403, detail="No tienes permiso para acceder a esta captura.")
+
+    return FileResponse(
+        target_path,
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
